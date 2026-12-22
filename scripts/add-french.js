@@ -60,10 +60,15 @@ const firstSentence = s => {
     const who = (await api("/search/person", { query: DIRECTOR })).results.find(p => p.known_for_department === "Directing");
     if (!who) throw new Error("no director called " + DIRECTOR);
     const c = await api(`/person/${who.id}/movie_credits`, { language: "en-US" });
-    // feature films only: released, not documentaries or TV, enough votes to be a real release
-    c.crew.filter(r => r.job === "Director" && r.release_date && r.release_date <= new Date().toISOString().slice(0, 10)
+    // feature films only: released, not documentaries or TV, enough votes, at least an hour long
+    const list = c.crew.filter(r => r.job === "Director" && r.release_date && r.release_date <= new Date().toISOString().slice(0, 10)
       && !r.genre_ids.some(i => i === 99 || i === 10770) && r.vote_count >= 20)
-      .sort((a, b) => a.release_date.localeCompare(b.release_date)).forEach(take);
+      .sort((a, b) => a.release_date.localeCompare(b.release_date));
+    for (const r of list) {
+      if (have.has(r.id)) continue;
+      const { runtime } = await api("/movie/" + r.id);
+      if (runtime >= 60) take(r); else console.log("short, skipped:", r.title, runtime + " min");
+    }
   }
   for (let page = 1; !DIRECTOR && add.length < WANT && page <= 20; page++) {
     const d = await api("/discover/movie", {
