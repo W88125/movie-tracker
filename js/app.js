@@ -1,4 +1,5 @@
 import { makeBackend } from "./backend.js";
+import * as Inst from "./install.js";
 
 const C = window.MT_CONFIG || {};
 let B;
@@ -20,7 +21,8 @@ const msg = e => ERR[e?.message] || e?.message || String(e);
 let G = {}, MOVIES = [], BY = new Map();
 let S = null;                 // { me, people, groups, marks, log }
 let MK = new Map();           // "person|movie" -> mark
-let view = localStorage.getItem("mt.view") || "tonight";
+// app shortcuts (long-press the icon) open ?view=tonight or ?view=swipe
+let view = [new URLSearchParams(location.search).get("view"), localStorage.getItem("mt.view")].find(v => ["tonight", "swipe", "lists", "me"].includes(v)) || "tonight";
 let gsel = JSON.parse(localStorage.getItem("mt.genres") || "[]");
 let hist = [];                // swipe undo stack
 let watchers = null;          // people chosen on Tonight (null = me + my Home group)
@@ -87,6 +89,7 @@ async function inviteSheet(code) {
 
 /* ------------------------------ rendering ------------------------------ */
 function render() {
+  installBar();
   $("mode").textContent = B.kind === "demo" ? " Demo mode: data stays in this browser." : "";
   if (!S) { $("tabs").hidden = true; $("who").textContent = ""; return renderSignIn(); }
   $("tabs").hidden = false;
@@ -568,6 +571,7 @@ function renderMe() {
       <form id="rn" class="row"><input id="name" value="${esc(me.name)}" maxlength="40" style="flex:1" aria-label="Name"><button>Rename</button></form>
       <form id="cp" class="row"><input id="op" class="pin" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="Old" aria-label="Current PIN" required>
         <input id="np" class="pin" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="New" aria-label="New PIN" required><button>Change PIN</button></form>
+      ${Inst.canOffer() ? `<button class="primary" id="inst">📲 Install the app on this device</button>` : Inst.installed() ? `<p class="small" style="margin:0">✓ Running as an installed app.</p>` : ""}
       <button class="ghost" id="out">Sign out on this device</button></div>`;
 
   bindFavs($("view"));
@@ -608,6 +612,7 @@ function renderMe() {
     catch (err) { toast(msg(err)); }
   };
   $("out").onclick = async () => { await B.leave(); S = null; hist = []; watchers = null; render(); };
+  $("inst") && ($("inst").onclick = doInstall);
 }
 
 /* ---------- groups and invites ---------- */
@@ -689,6 +694,31 @@ function profileSheet(id) {
     try { await B.resetPin(p.id); toast("PIN reset"); } catch (err) { toast(msg(err)); }
   });
 }
+
+/* ------------------------------ install ------------------------------ */
+function installBar() {
+  const bar = $("installBar");
+  if (!S || !Inst.bannerWanted()) { bar.hidden = true; return; }
+  bar.hidden = false;
+  bar.innerHTML = `<span class="ib-icon" aria-hidden="true">📲</span>
+    <span class="ib-text"><b>Get the app</b><span class="small">${Inst.isIOS ? "Add it to your Home Screen" : "Install Movie night"}: full screen, its own icon, works offline.</span></span>
+    <button id="instGo" class="primary">Install</button><button id="instX" class="ghost" aria-label="Not now">✕</button>`;
+  $("instGo").onclick = doInstall;
+  $("instX").onclick = () => { Inst.hideBanner(); installBar(); };
+}
+async function doInstall() {
+  const r = await Inst.install(html => {
+    $("sheetBody").innerHTML = `<button class="close" id="x" aria-label="Close">✕</button>${html}<button class="primary" id="gotit">Got it</button>`;
+    const d = $("sheet"); if (!d.open) d.showModal();
+    $("x").onclick = $("gotit").onclick = () => d.close();
+  });
+  if (r === "accepted") toast("Installing… Movie night will appear with your apps.");
+  installBar();
+}
+Inst.watch(state => {
+  if (state === "installed") toast("Installed! Open Movie night from your home screen.");
+  if (S && view === "me" && !$("sheet").open) render(); else installBar();
+});
 
 /* ------------------------------ toast ------------------------------ */
 let tt;
