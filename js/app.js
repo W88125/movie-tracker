@@ -425,7 +425,7 @@ function renderLists() {
       return `<li><button data-id="${m.id}"><img class="thumb" src="${IMG(m.poster, "w92")}" alt="" loading="lazy">
         <span><b>${esc(m.t)}</b><span class="small">${esc(niceDate(l.d))} · ${esc(l.people.map(p => p === S.me ? "Me" : person(p)?.name || "?").join(", "))}</span></span>
         <span class="marks">${marksBadges(m)}</span></button></li>`;
-    }).join("")}</ul>` : `<p class="small">No movie nights yet. Use “We watched it” on Tonight or on a movie.</p>`;
+    }).join("")}</ul>` : `<p class="small">No movie nights yet. Use “We watched it” on Tonight, or “Log a movie night” on a movie.</p>`;
   } else {
     const list = listFor(listSeg);
     body = `<p class="small" style="margin:0">${list.length} movies</p>` + (list.length ? rows(list) : "");
@@ -469,7 +469,8 @@ function openSheet(id) {
     ${rest ? `<h3>Others</h3><ul style="margin:0;padding-left:18px">${rest}</ul>` : ""}
     ${nights.length ? `<div class="small">Movie nights: ${nights.map(l => `<span class="night">${esc(niceDate(l.d))} with ${esc(l.people.filter(p => p !== S.me).map(p => person(p)?.name || "?").join(", ") || "just me")}
       ${l.people.includes(S.me) ? `<button class="linkbtn" data-unlog="${l.id}" aria-label="Remove this movie night">remove</button>` : ""}</span>`).join("")}</div>` : ""}
-    <div class="row"><button class="primary" id="wt">We watched it</button>${x.s || x.r || x.w || x.n ? `<button class="ghost" id="clr">Clear my marks</button>` : ""}</div>`;
+    <p class="small" style="margin:0">Your marks save as you tap.</p>
+    ${others().length || x.s || x.r || x.w || x.n ? `<div class="row">${others().length ? `<button class="ghost" id="wt">📅 Log a movie night</button>` : ""}${x.s || x.r || x.w || x.n ? `<button class="ghost" id="clr">Clear my marks</button>` : ""}</div>` : ""}`;
   const d = $("sheet");
   if (!d.open) d.showModal();
   $("x").onclick = () => d.close();
@@ -477,7 +478,7 @@ function openSheet(id) {
   $("rate").onclick = e => { const b = e.target.closest("button"); if (!b) return; const r = +b.dataset.r === x.r ? null : +b.dataset.r; save(id, { r, s: x.s ?? (r ? "seen" : null), keep: false }); openSheet(id); };
   $("want").onclick = () => { save(id, { w: !x.w }); openSheet(id); };
   $("note").onchange = () => save(id, { n: $("note").value });
-  $("wt").onclick = () => watchedSheet(id, watchers || closeIds());
+  $("wt") && ($("wt").onclick = () => watchedSheet(id, watchers || closeIds()));
   $("clr") && ($("clr").onclick = () => { save(id, { clear: true }); openSheet(id); });
   $("sheetBody").querySelectorAll("[data-unlog]").forEach(b => b.onclick = async () => {
     if (!confirm("Remove this movie night? Everyone keeps their seen marks and ratings.")) return;
@@ -491,17 +492,17 @@ $("sheet").addEventListener("click", e => { if (e.target === $("sheet")) $("shee
 
 function watchedSheet(id, defaultPeople) {
   const m = BY.get(id);
+  let r = mark(S.me, id)?.r ?? null;   // start from the rating I already gave
   $("sheetBody").innerHTML = `<button class="close" id="x" aria-label="Close">✕</button>
-    <h2>We watched ${esc(m.t)}</h2>
+    <h2>Movie night: ${esc(m.t)}</h2>
     <div><div class="small">Who watched</div><div class="row" id="wp">${[...close(), ...S.people.filter(p => !closeIds().includes(p.id))].map(p =>
       `<button data-p="${p.id}" aria-pressed="${p.id === S.me || defaultPeople.includes(p.id)}" ${p.id === S.me ? "disabled" : ""}>${esc(face(p) + label(p))}</button>`).join("")}</div></div>
     <label>When<input id="wd" type="date" value="${today()}" max="${today()}"></label>
-    <div><div class="small">My rating (optional)</div><div class="rate" id="rate">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<button data-r="${n}" aria-pressed="false">${n}</button>`).join("")}</div></div>
+    <div><div class="small">My rating (optional)</div><div class="rate" id="rate">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<button data-r="${n}" aria-pressed="${n === r}">${n}</button>`).join("")}</div></div>
     <p class="small" style="margin:0">Marks it as seen for everyone who watched. The others add their own rating.</p>
     <p class="err" id="e"></p>
     <button class="primary" id="ok">Save movie night</button>`;
   const d = $("sheet"); if (!d.open) d.showModal();
-  let r = null;
   $("x").onclick = () => d.close();
   $("wp").onclick = e => { const b = e.target.closest("button"); if (!b || b.disabled) return; b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true"); };
   $("rate").onclick = e => { const b = e.target.closest("button"); if (!b) return; r = +b.dataset.r === r ? null : +b.dataset.r; $("rate").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", +x.dataset.r === r)); };
