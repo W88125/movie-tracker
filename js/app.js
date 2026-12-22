@@ -9,28 +9,39 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const IMG = (p, w = "w342") => p ? `https://image.tmdb.org/t/p/${w}${p}` : "";
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const ERR = {
-  bad_code: "That household code isn't right.", too_many: "Too many wrong codes. Try again in an hour.",
+  bad_code: "That code or invite link isn't right (or it was replaced by a new one).", too_many: "Too many wrong codes. Try again in an hour.",
   bad_pin: "Wrong PIN.", pin_locked: "Too many wrong PINs. Wait 15 minutes.", pin_format: "The PIN is 4 digits.",
-  name_required: "Type your name.", name_taken: "That name is already taken.", not_allowed: "That isn't allowed.",
-  not_joined: "You were signed out. Sign in again."
+  name_required: "Type a name.", name_taken: "That name is already taken. Add an initial, like “Alex B.”", not_allowed: "That isn't allowed.",
+  not_joined: "You were signed out. Sign in again.", last_group: "You can't leave your only group.",
+  too_many_groups: "You've started 10 groups already."
 };
 const msg = e => ERR[e?.message] || e?.message || String(e);
 
 let G = {}, MOVIES = [], BY = new Map();
-let S = null;                 // { me, people, marks, log }
+let S = null;                 // { me, people, groups, marks, log }
 let MK = new Map();           // "person|movie" -> mark
 let view = localStorage.getItem("mt.view") || "tonight";
 let gsel = JSON.parse(localStorage.getItem("mt.genres") || "[]");
 let hist = [];                // swipe undo stack
-let watchers = null;          // people chosen on Tonight (null = everyone)
+let watchers = null;          // people chosen on Tonight (null = me + my Home group)
 let notTonight = new Set();
 let listSeg = "want", query = "", shown = 3, jitter = 0;
+// invite links look like …/movie-tracker/#join=CODE
+let invite = decodeURIComponent((location.hash.match(/join=([^&]+)/) || [])[1] || "") || null;
+if (invite) history.replaceState(null, "", location.pathname + location.search);
 
 /* ------------------------------ data helpers ------------------------------ */
 const mark = (p, m) => MK.get(p + "|" + m);
 const status = (p, m) => mark(p, m)?.s || null;
 const person = id => S.people.find(p => p.id === id);
 const others = () => S.people.filter(p => p.id !== S.me);
+const homeGroup = () => S.groups?.find(g => g.home) || S.groups?.[0];
+// me plus my Home group: the people Lists compares and Tonight picks for by default
+const closeIds = () => [...new Set([S.me, ...(homeGroup()?.members || []).map(m => m.id)])].filter(id => person(id));
+const close = () => closeIds().map(person);
+const face = p => (p?.prefs?.emoji ? p.prefs.emoji + " " : "");
+const label = p => p.id === S.me ? "Me" : p.name;
+const inviteUrl = code => location.origin + location.pathname + "#join=" + encodeURIComponent(code);
 function index() { MK = new Map(S.marks.map(x => [x.p + "|" + x.m, x])); }
 function localMark(m, o) {
   const k = S.me + "|" + m;
@@ -52,6 +63,26 @@ async function refresh() {
   try { S = await B.state(); } catch (e) { toast(msg(e)); return; }
   if (S) index();
   render();
+  if (S && invite) { const c = invite; invite = null; inviteSheet(c); }
+}
+
+// signed in and opened an invite link: offer to join that group too
+async function inviteSheet(code) {
+  let info;
+  try { info = await B.names(code); } catch (e) { return toast(msg(e)); }
+  if (info.people.some(p => p.id === S.me)) return toast(`You're already in ${esc(info.group)}`);
+  $("sheetBody").innerHTML = `<button class="close" id="x" aria-label="Close">✕</button>
+    <h2>Join ${esc(info.group)}?</h2>
+    <p style="margin:0">You'll see each other's seen movies, ratings and watchlists, and can pick movies together on Tonight.
+      People in your other groups won't see them.</p>
+    <p class="small" style="margin:0">Members: ${esc(info.people.map(p => p.name).join(", ") || "nobody yet")}</p>
+    <div class="row"><button class="primary" id="ok">Join</button><button class="ghost" id="no">Not now</button></div>`;
+  const d = $("sheet"); if (!d.open) d.showModal();
+  $("x").onclick = $("no").onclick = () => d.close();
+  $("ok").onclick = async () => {
+    try { const r = await B.joinGroup(code); d.close(); toast(`Welcome to ${esc(r.name)}`); await refresh(); }
+    catch (e) { toast(msg(e)); }
+  };
 }
 
 /* ------------------------------ rendering ------------------------------ */
@@ -59,34 +90,44 @@ function render() {
   $("mode").textContent = B.kind === "demo" ? " Demo mode: data stays in this browser." : "";
   if (!S) { $("tabs").hidden = true; $("who").textContent = ""; return renderSignIn(); }
   $("tabs").hidden = false;
-  $("who").textContent = person(S.me)?.name || "";
+  $("who").textContent = face(person(S.me)) + (person(S.me)?.name || "");
   for (const b of $("tabs").querySelectorAll("button")) b.setAttribute("aria-pressed", b.dataset.v === view);
   ({ tonight: renderTonight, swipe: renderSwipe, lists: renderLists, me: renderMe }[view] || renderTonight)();
 }
 
 /* ---------- sign in ---------- */
-let signin = { step: "code", code: sessionStorage.getItem("mt.code") || "", people: [], person: null, name: "" };
+let signin = { step: "code", code: sessionStorage.getItem("mt.code") || "", group: "", people: [], person: null, name: "" };
+async function openCode(code, errEl) {
+  try {
+    const r = await B.names(code);
+    Object.assign(signin, { code, group: r.group, people: r.people, step: "who" });
+    sessionStorage.setItem("mt.code", code); render();
+  } catch (err) { if (errEl) errEl.textContent = msg(err); else { signin.step = "code"; render(); toast(msg(err)); } }
+}
 function renderSignIn() {
   const v = $("view");
+  if (signin.step === "code" && invite) { const c = invite; invite = null; v.innerHTML = `<p class="small">Opening the invite…</p>`; return openCode(c); }
   if (signin.step === "code") {
     v.innerHTML = `<form class="panel" id="f">
       <h2>Welcome</h2>
-      <p class="small" style="margin:0">Type the household code to open your movie tracker.${B.kind === "demo" ? " In demo mode the code is <b>demo</b>." : ""}</p>
-      <label>Household code<input id="code" autocomplete="off" autocapitalize="off" value="${esc(signin.code)}" required></label>
+      <p class="small" style="margin:0">Type your household code, or open the invite link someone sent you.${B.kind === "demo" ? " In demo mode the code is <b>demo</b>." : ""}</p>
+      <label>Household or group code<input id="code" autocomplete="off" autocapitalize="off" value="${esc(signin.code)}" required></label>
       <p class="err" id="e"></p>
       <button class="primary">Continue</button></form>`;
-    $("f").onsubmit = async e => {
+    $("f").onsubmit = e => {
       e.preventDefault(); $("e").textContent = "";
-      signin.code = $("code").value.trim();
-      try { signin.people = await B.names(signin.code); sessionStorage.setItem("mt.code", signin.code); signin.step = "who"; render(); }
-      catch (err) { $("e").textContent = msg(err); }
+      let c = $("code").value.trim();
+      const m = c.match(/join=([^&\s]+)/); if (m) c = decodeURIComponent(m[1]);   // a pasted invite link works too
+      openCode(c, $("e"));
     };
     return;
   }
   if (signin.step === "who") {
-    v.innerHTML = `<div class="panel"><h2>Who are you?</h2>
-      <div class="names">${signin.people.map(p => `<button data-id="${p.id}">${esc(p.name)}</button>`).join("")}</div>
-      <form id="nf" class="row"><input id="nn" placeholder="New name" maxlength="40" style="flex:1"><button class="ghost">I'm new</button></form>
+    v.innerHTML = `<div class="panel"><h2>${esc(signin.group || "Welcome")}</h2>
+      ${signin.people.length ? `<p class="small" style="margin:0">Who are you?</p>
+      <div class="names">${signin.people.map(p => `<button data-id="${p.id}">${esc((p.emoji ? p.emoji + " " : "") + p.name)}</button>`).join("")}</div>` :
+      `<p class="small" style="margin:0">You're the first one here.</p>`}
+      <form id="nf" class="row"><input id="nn" placeholder="Your name" maxlength="40" style="flex:1" aria-label="Your name"><button class="ghost">I'm new</button></form>
       <button class="ghost" id="back">Back</button></div>`;
     v.querySelectorAll(".names button").forEach(b => b.onclick = () => { signin.person = signin.people.find(p => p.id === b.dataset.id); signin.name = ""; signin.step = "pin"; render(); });
     $("nf").onsubmit = e => { e.preventDefault(); const n = $("nn").value.trim(); if (!n) return; signin.person = null; signin.name = n; signin.step = "pin"; render(); };
@@ -126,9 +167,9 @@ function bindGenres() {
   };
 }
 function marksBadges(m) {
-  return S.people.map(p => {
+  return close().map(p => {
     const x = mark(p.id, m.id); if (!x) return "";
-    const label = p.id === S.me ? "Me" : p.name;
+    const label = face(p) + (p.id === S.me ? "Me" : p.name);
     const bits = [x.s === "seen" ? "✓" : x.s === "unseen" ? "✗" : x.s === "skip" ? "?" : "", x.r ? x.r + "/10" : "", x.w ? "♥" : ""].filter(Boolean).join(" ");
     if (!bits) return "";
     return `<span class="mk ${x.s === "seen" ? "seen" : x.w ? "want" : x.s === "unseen" ? "unseen" : ""}">${esc(label)} ${bits}</span>`;
@@ -214,10 +255,21 @@ function bindDrag(el) {
 
 /* ---------- tonight ---------- */
 function picks() {
-  const who = (watchers || S.people.map(p => p.id)).map(person).filter(Boolean);
+  const who = (watchers || closeIds()).map(person).filter(Boolean);
   const minRt = Math.max(0, ...who.map(p => p.min_rt ?? 50));
   const minVote = Math.max(0, ...who.map(p => +(p.min_vote ?? 5)));
   const avoid = new Set(who.flatMap(p => p.avoid || []).map(a => a.toLowerCase()));
+  const maxRun = Math.min(Infinity, ...who.map(p => p.prefs?.max_runtime || Infinity));
+  const loveBy = {}, dislikeBy = {}, fav = new Map();   // genre -> [people], name -> person
+  for (const p of who) {
+    for (const c of p.prefs?.love || []) (loveBy[c] ||= []).push(p);
+    for (const c of p.prefs?.dislike || []) (dislikeBy[c] ||= []).push(p);
+    for (const f of p.prefs?.fav || []) fav.set(f.toLowerCase(), p);
+  }
+  const eraBonus = age => {
+    const b = who.map(p => ({ recent: age <= 1 ? 1 : age <= 4 ? .6 : age <= 10 ? 0 : -.6, any: 0, classic: age >= 20 ? .8 : age >= 10 ? .3 : -.2 }[p.prefs?.era || "recent"]));
+    return b.reduce((a, x) => a + x, 0) / (b.length || 1);
+  };
   // genre taste from ratings: 8+ pulls a genre up, 5- pushes it down
   const taste = {}, loved = [];
   for (const p of who) for (const x of S.marks) {
@@ -227,13 +279,14 @@ function picks() {
     if (x.r >= 8) loved.push({ m, r: x.r, p });
   }
   loved.sort((a, b) => b.r - a.r);
-  const out = [], hidden = { avoid: 0, score: 0 };
+  const out = [], hidden = { avoid: 0, score: 0, long: 0 };
   for (const m of MOVIES) {
     if (!inGenres(m) || notTonight.has(m.id)) continue;
     if (m.date && m.date > today()) continue;
     if (who.some(p => status(p.id, m.id) === "seen")) continue;
     if (m.cast.some(c => avoid.has(c.toLowerCase()))) { hidden.avoid++; continue; }
     if ((m.rt != null && m.rt < minRt) || (m.vote != null && m.vote < minVote)) { hidden.score++; continue; }
+    if (m.runtime && m.runtime > maxRun) { hidden.long++; continue; }
     const why = [];
     let sc = (m.vote ?? 6.3) + (m.rt != null ? (m.rt - 70) / 30 : 0);
     const wanted = who.filter(p => mark(p.id, m.id)?.w);
@@ -242,8 +295,21 @@ function picks() {
     sc += Math.max(-2, Math.min(2.5, tg * .5));
     const like = loved.find(l => l.m.id !== m.id && [...l.m.g].some(c => m.g.includes(c)));
     if (like && tg > 0) why.push(`${like.p.id === S.me ? "You" : esc(like.p.name)} rated ${esc(like.m.t)} ${like.r}/10`);
+    // taste profiles: loved / disliked genres, favourite actors and directors
+    const lovers = [...new Set([...m.g].flatMap(c => loveBy[c] || []))];
+    const haters = [...new Set([...m.g].flatMap(c => dislikeBy[c] || []))];
+    sc += Math.min(1.8, .6 * [...m.g].reduce((a, c) => a + (loveBy[c]?.length || 0), 0));
+    sc -= 1.2 * [...m.g].reduce((a, c) => a + (dislikeBy[c]?.length || 0), 0);
+    if (lovers.length) why.push(lovers.map(p => {
+      const c = [...m.g].find(c => (p.prefs?.love || []).includes(c));
+      return p.id === S.me ? `You love ${esc(G[c])}` : `${esc(p.name)} loves ${esc(G[c])}`;
+    }).join(" · "));
+    if (haters.length) why.push(`Heads-up: ${haters.map(p => p.id === S.me ? "you" : esc(p.name)).join(" and ")} usually skip ${esc([...m.g].filter(c => dislikeBy[c]).map(c => G[c]).join(", "))}`);
+    const star = m.cast.find(c => fav.has(c.toLowerCase())), director = m.dir.find(c => fav.has(c.toLowerCase()));
+    if (star) { sc += 1.2; why.push(`With ${esc(star)}`); }
+    if (director) { sc += 1.2; why.push(`Directed by ${esc(director)}`); }
     const age = new Date().getFullYear() - m.y;
-    sc += age <= 1 ? 1 : age <= 4 ? .6 : age <= 10 ? 0 : -.6;
+    sc += eraBonus(age);
     if (age <= 1) why.push("New this year");
     if (m.vote >= 7.5 || m.rt >= 90) why.push("Very well rated");
     const notSeenBy = who.filter(p => status(p.id, m.id) === "unseen").length;
@@ -252,18 +318,20 @@ function picks() {
     out.push({ m, sc, why });
   }
   out.sort((a, b) => b.sc - a.sc);
-  return { out, hidden, who, minRt, minVote };
+  return { out, hidden, who, minRt, minVote, maxRun };
 }
 function renderTonight() {
-  const { out, hidden, who, minRt, minVote } = picks();
+  const { out, hidden, who, minRt, minVote, maxRun } = picks();
   const ids = who.map(p => p.id);
+  // Home people first, then everyone else I share a group with
+  const order = [...close(), ...S.people.filter(p => !closeIds().includes(p.id))];
   $("view").innerHTML = `<div class="panel" style="gap:8px">
       <h2>What should we watch?</h2>
-      <div class="row" id="watchers"><span class="small">Watching:</span>${S.people.map(p =>
-        `<button data-p="${p.id}" aria-pressed="${ids.includes(p.id)}">${esc(p.id === S.me ? "Me" : p.name)}</button>`).join("")}</div>
+      <div class="row" id="watchers"><span class="small">Watching:</span>${order.map(p =>
+        `<button data-p="${p.id}" aria-pressed="${ids.includes(p.id)}">${esc(face(p) + label(p))}</button>`).join("")}</div>
       ${genreChips()}
-      <p class="small" style="margin:0">Only films nobody watching has seen, with RT ${minRt}%+ and TMDB ${minVote}+ (${(minVote / 2).toFixed(1).replace(".0", "")}/5) when known.
-      ${hidden.avoid ? ` ${hidden.avoid} hidden for actors someone avoids.` : ""}</p>
+      <p class="small" style="margin:0">Only films nobody watching has seen, with RT ${minRt}%+ and TMDB ${minVote}+ (${(minVote / 2).toFixed(1).replace(".0", "")}/5) when known${maxRun < Infinity ? `, up to ${Math.floor(maxRun / 60)}h${String(maxRun % 60).padStart(2, "0")}` : ""}.
+      ${hidden.avoid ? ` ${hidden.avoid} hidden for actors someone avoids.` : ""}${hidden.long ? ` ${hidden.long} too long.` : ""}</p>
     </div>
     <div id="picks" style="display:flex;flex-direction:column;gap:10px">${out.slice(0, shown).map((x, i) => bigCard(x, i)).join("") ||
       `<div class="panel"><p style="margin:0">Nothing left with these filters. Try all genres, or swipe more movies.</p></div>`}</div>
@@ -296,7 +364,7 @@ function bigCard({ m, why }, i) {
       <div class="small">${esc([...m.g].map(c => G[c]).join(" · "))}</div>
       <div style="font-size:15px">${esc(m.p)}</div>
       <div class="facts">${esc(scores(m))}</div>
-      ${why.length ? `<ul class="why">${why.map(w => `<li>${w}</li>`).join("")}</ul>` : ""}
+      ${why.length ? `<ul class="why">${why.slice(0, 4).map(w => `<li>${w}</li>`).join("")}</ul>` : ""}
     </div>
       <div class="row acts2">
         <a class="trailer" href="${trailer(m)}" target="_blank" rel="noopener">▶ Trailer</a>
@@ -309,13 +377,13 @@ function bigCard({ m, why }, i) {
 /* ---------- lists ---------- */
 function segments() {
   const seg = [["want", "Watchlist"], ["none", "Nobody has seen"], ["me", "I've seen"]];
-  for (const p of others()) seg.push(["p:" + p.id, `${p.name} has seen`]);
-  if (S.people.length > 1) seg.push(["all", "Seen by all"]);
+  for (const p of close().filter(p => p.id !== S.me)) seg.push(["p:" + p.id, `${p.name} has seen`]);
+  if (closeIds().length > 1) seg.push(["all", "Seen by all"]);
   seg.push(["rated", "Ratings"], ["log", "Movie nights"]);
   return seg;
 }
 function listFor(seg) {
-  const ppl = S.people.map(p => p.id);
+  const ppl = closeIds();
   const seenBy = m => ppl.filter(p => status(p, m.id) === "seen");
   const f = {
     want: m => ppl.some(p => mark(p, m.id)?.w),
@@ -366,7 +434,7 @@ function rows(list) {
 function openSheet(id) {
   const m = BY.get(id); if (!m) return;
   const x = mark(S.me, id) || {};
-  const rest = others().map(p => { const y = mark(p.id, id); return `<li>${esc(p.name)}: ${y?.s === "seen" ? "seen" : y?.s === "unseen" ? "not seen" : y?.s === "skip" ? "not sure" : "not sorted yet"}${y?.r ? `, ${y.r}/10` : ""}${y?.w ? ", wants to watch" : ""}${y?.n ? ` — “${esc(y.n)}”` : ""}</li>`; }).join("");
+  const rest = others().filter(p => closeIds().includes(p.id) || mark(p.id, id)?.s || mark(p.id, id)?.r).map(p => { const y = mark(p.id, id); return `<li>${esc(face(p) + p.name)}: ${y?.s === "seen" ? "seen" : y?.s === "unseen" ? "not seen" : y?.s === "skip" ? "not sure" : "not sorted yet"}${y?.r ? `, ${y.r}/10` : ""}${y?.w ? ", wants to watch" : ""}${y?.n ? ` — “${esc(y.n)}”` : ""}</li>`; }).join("");
   const nights = S.log.filter(l => l.m === id);
   $("sheetBody").innerHTML = `
     <button class="close" id="x" aria-label="Close">✕</button>
@@ -393,7 +461,7 @@ function openSheet(id) {
   $("rate").onclick = e => { const b = e.target.closest("button"); if (!b) return; const r = +b.dataset.r === x.r ? null : +b.dataset.r; save(id, { r, s: x.s ?? (r ? "seen" : null), keep: false }); openSheet(id); };
   $("want").onclick = () => { save(id, { w: !x.w }); openSheet(id); };
   $("note").onchange = () => save(id, { n: $("note").value });
-  $("wt").onclick = () => watchedSheet(id, watchers || S.people.map(p => p.id));
+  $("wt").onclick = () => watchedSheet(id, watchers || closeIds());
   $("clr") && ($("clr").onclick = () => { save(id, { clear: true }); openSheet(id); });
 }
 d_close();
@@ -403,8 +471,8 @@ function watchedSheet(id, defaultPeople) {
   const m = BY.get(id);
   $("sheetBody").innerHTML = `<button class="close" id="x" aria-label="Close">✕</button>
     <h2>We watched ${esc(m.t)}</h2>
-    <div><div class="small">Who watched</div><div class="row" id="wp">${S.people.map(p =>
-      `<button data-p="${p.id}" aria-pressed="${p.id === S.me || defaultPeople.includes(p.id)}" ${p.id === S.me ? "disabled" : ""}>${esc(p.id === S.me ? "Me" : p.name)}</button>`).join("")}</div></div>
+    <div><div class="small">Who watched</div><div class="row" id="wp">${[...close(), ...S.people.filter(p => !closeIds().includes(p.id))].map(p =>
+      `<button data-p="${p.id}" aria-pressed="${p.id === S.me || defaultPeople.includes(p.id)}" ${p.id === S.me ? "disabled" : ""}>${esc(face(p) + label(p))}</button>`).join("")}</div></div>
     <label>When<input id="wd" type="date" value="${today()}" max="${today()}"></label>
     <div><div class="small">My rating (optional)</div><div class="rate" id="rate">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<button data-r="${n}" aria-pressed="false">${n}</button>`).join("")}</div></div>
     <p class="small" style="margin:0">Marks it as seen for everyone who watched. The others add their own rating.</p>
@@ -424,38 +492,104 @@ function watchedSheet(id, defaultPeople) {
 }
 
 /* ---------- me ---------- */
+const EMOJI = ["🍿", "🎬", "🎥", "🦖", "🐉", "👽", "🤖", "🦸", "🧙", "🕵️", "🐱", "🦊", "🌙", "⭐", "🔥", "🎭"];
+const RUNTIMES = [[0, "Any length"], [105, "1h45"], [120, "2h"], [135, "2h15"], [150, "2h30"], [180, "3h"]];
+const fmtRun = n => `${Math.floor(n / 60)}h${String(n % 60).padStart(2, "0")}`;
+
+function stats(p) {
+  const mine = S.marks.filter(x => x.p === p.id);
+  const rated = mine.filter(x => x.r);
+  const g = {};
+  for (const x of rated) { const m = BY.get(x.m); if (m) for (const c of m.g) g[c] = (g[c] || 0) + (x.r - 5.5); }
+  if (!rated.length) for (const x of mine) { const m = BY.get(x.m); if (m && x.s === "seen") for (const c of m.g) g[c] = (g[c] || 0) + 1; }
+  return {
+    seen: mine.filter(x => x.s === "seen").length,
+    want: mine.filter(x => x.w).length,
+    rated: rated.length,
+    avg: rated.length ? (rated.reduce((a, x) => a + x.r, 0) / rated.length).toFixed(1) : null,
+    nights: S.log.filter(l => l.people.includes(p.id)).length,
+    top: Object.entries(g).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c]) => G[c]),
+    favs: rated.filter(x => x.r >= 9).sort((a, b) => b.r - a.r).slice(0, 6).map(x => BY.get(x.m)).filter(Boolean)
+  };
+}
+function profileCard(p) {
+  const st = stats(p), pr = p.prefs || {};
+  const line = (k, v) => v ? `<div><span class="small">${k}</span> ${v}</div>` : "";
+  return `<div class="panel profile">
+    <div class="row" style="gap:12px;flex-wrap:nowrap"><span class="avatar">${esc(pr.emoji || "🙂")}</span>
+      <div><h2>${esc(p.name)}</h2>${pr.about ? `<div class="small">${esc(pr.about)}</div>` : ""}</div></div>
+    <div class="statrow">
+      <span><b>${st.seen}</b> seen</span><span><b>${st.want}</b> on watchlist</span>
+      <span><b>${st.rated}</b> rated${st.avg ? ` · avg ${st.avg}` : ""}</span><span><b>${st.nights}</b> movie nights</span></div>
+    ${line("Top genres:", esc(st.top.join(", ")))}
+    ${line("Loves:", esc((pr.love || []).map(c => G[c]).join(", ")))}
+    ${line("Usually skips:", esc((pr.dislike || []).map(c => G[c]).join(", ")))}
+    ${line("Favourite people:", esc((pr.fav || []).join(", ")))}
+    ${line("Era:", { recent: "recent films", any: "any era", classic: "loves classics" }[pr.era] || "")}
+    ${line("Max length:", pr.max_runtime ? fmtRun(pr.max_runtime) : "")}
+    ${st.favs.length ? `<div><div class="small">All-time favourites</div><div class="favs">${st.favs.map(m =>
+      `<button data-id="${m.id}" title="${esc(m.t)}"><img src="${IMG(m.poster, "w92")}" alt="${esc(m.t)}" loading="lazy"></button>`).join("")}</div></div>` : ""}
+  </div>`;
+}
+function bindFavs(root) {
+  root.querySelectorAll(".favs button").forEach(b => b.onclick = () => openSheet(b.dataset.id));
+}
+
 function renderMe() {
-  const me = person(S.me);
-  const seen = S.marks.filter(x => x.p === S.me && x.s === "seen").length;
-  const sorted = S.marks.filter(x => x.p === S.me && x.s).length;
+  const me = person(S.me), pr = me.prefs || {};
   const imported = localStorage.getItem("mt.imported." + S.me);
+  // genre chips cycle: neutral -> love -> skip -> neutral
+  const gstate = {};
+  (pr.love || []).forEach(c => gstate[c] = "love");
+  (pr.dislike || []).forEach(c => gstate[c] = "dislike");
   $("view").innerHTML = `
-    <div class="panel"><h2>${esc(me.name)}</h2>
-      <p class="small" style="margin:0">${sorted} movies sorted, ${seen} seen.</p>
-      <form id="rn" class="row"><input id="name" value="${esc(me.name)}" maxlength="40" style="flex:1" aria-label="Name"><button>Rename</button></form></div>
-    <form class="panel" id="prefs"><h3>Tonight's filters</h3>
+    ${profileCard(me)}
+    <form class="panel" id="prefs"><h3>My taste</h3>
+      <div><div class="small">Avatar</div><div class="emojis" id="emo">${EMOJI.map(e => `<button type="button" data-e="${e}" aria-pressed="${pr.emoji === e}">${e}</button>`).join("")}</div></div>
+      <label>About me<input id="about" maxlength="200" value="${esc(pr.about || "")}" placeholder="e.g. Sci-fi, heists and anything beautiful"></label>
+      <div><div class="small">Genres: tap once for ♥ love, twice for ✗ usually skip</div>
+        <div class="gchips" id="gch">${Object.entries(G).map(([c, n]) => `<button type="button" data-g="${c}" class="${gstate[c] || ""}">${esc(n)}</button>`).join("")}</div></div>
+      <label>Favourite actors and directors<textarea id="fav" rows="2" placeholder="Comma-separated, e.g. Ryan Gosling, Denis Villeneuve">${esc((pr.fav || []).join(", "))}</textarea></label>
       <label>Actors I'd rather skip<textarea id="avoid" rows="2" placeholder="Comma-separated, e.g. Tom Cruise">${esc((me.avoid || []).join(", "))}</textarea></label>
+      <div><div class="small">Era</div><div class="seg" id="era">${[["recent", "Recent films"], ["any", "Any era"], ["classic", "Classics too"]].map(([k, n]) =>
+        `<button type="button" data-era="${k}" aria-pressed="${(pr.era || "recent") === k}">${n}</button>`).join("")}</div></div>
       <div class="row">
-        <label style="flex:1">Rotten Tomatoes at least<select id="minrt">${[0, 40, 50, 60, 70, 80].map(n => `<option value="${n}" ${n === me.min_rt ? "selected" : ""}>${n ? n + "%" : "Any"}</option>`).join("")}</select></label>
-        <label style="flex:1">TMDB at least<select id="minv">${[0, 5, 5.5, 6, 6.5, 7].map(n => `<option value="${n}" ${n === +me.min_vote ? "selected" : ""}>${n ? n + "/10 (" + n / 2 + "★)" : "Any"}</option>`).join("")}</select></label>
+        <label style="flex:1">Longest movie<select id="maxrun">${RUNTIMES.map(([n, t]) => `<option value="${n}" ${n === (pr.max_runtime || 0) ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+        <label style="flex:1">Rotten Tomatoes<select id="minrt">${[0, 40, 50, 60, 70, 80].map(n => `<option value="${n}" ${n === me.min_rt ? "selected" : ""}>${n ? n + "%+" : "Any"}</option>`).join("")}</select></label>
+        <label style="flex:1">TMDB score<select id="minv">${[0, 5, 5.5, 6, 6.5, 7].map(n => `<option value="${n}" ${n === +me.min_vote ? "selected" : ""}>${n ? n + "+ (" + n / 2 + "★)" : "Any"}</option>`).join("")}</select></label>
       </div>
-      <p class="small" style="margin:0">On Tonight, the strictest filters of everyone watching apply.</p>
-      <button class="primary">Save filters</button></form>
+      <p class="small" style="margin:0">Tonight boosts what the people watching love, and applies the strictest filters among them.</p>
+      <button class="primary">Save my taste</button></form>
+    ${groupsPanel()}
     ${imported ? "" : `<div class="panel"><h3>Bring over the old swipes</h3>
       <p class="small" style="margin:0">The Movie swipe page had two swipers. Pick which one was you; your marks there are added here (it never removes anything).</p>
       <div class="row"><button data-imp="p1">I was “Me”</button><button data-imp="p2">I was “Partner”</button><button class="ghost" data-imp="no">Not needed</button></div></div>`}
-    <div class="panel"><h3>Household</h3>
-      <ul class="items">${S.people.map(p => `<li class="row" style="justify-content:space-between;background:#ffffff0b;border-radius:12px;padding:8px 12px">
-        <span>${esc(p.name)}${p.id === S.me ? " (me)" : ""}</span>
-        ${p.id === S.me ? "" : `<button class="ghost" data-pin="${p.id}" style="min-height:36px">Reset PIN</button>`}</li>`).join("")}</ul>
-      <p class="small" style="margin:0">To add someone, share the app link and the household code. They pick “I'm new”.</p></div>
-    <button class="ghost" id="out">Sign out on this device</button>`;
-  $("rn").onsubmit = async e => { e.preventDefault(); try { await B.rename($("name").value); toast("Renamed"); await refresh(); } catch (err) { toast(msg(err)); } };
+    <div class="panel"><h3>Account</h3>
+      <form id="rn" class="row"><input id="name" value="${esc(me.name)}" maxlength="40" style="flex:1" aria-label="Name"><button>Rename</button></form>
+      <form id="cp" class="row"><input id="op" class="pin" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="Old" aria-label="Current PIN" required>
+        <input id="np" class="pin" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="New" aria-label="New PIN" required><button>Change PIN</button></form>
+      <button class="ghost" id="out">Sign out on this device</button></div>`;
+
+  bindFavs($("view"));
+  let emoji = pr.emoji || null, era = pr.era || "recent";
+  $("emo").onclick = e => { const b = e.target.closest("button"); if (!b) return; emoji = emoji === b.dataset.e ? null : b.dataset.e; $("emo").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x.dataset.e === emoji)); };
+  $("gch").onclick = e => { const b = e.target.closest("button"); if (!b) return; const c = b.dataset.g; gstate[c] = { undefined: "love", "": "love", love: "dislike", dislike: "" }[gstate[c]]; b.className = gstate[c]; };
+  $("era").onclick = e => { const b = e.target.closest("button"); if (!b) return; era = b.dataset.era; $("era").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x.dataset.era === era)); };
+  const list = v => v.split(",").map(s => s.trim()).filter(Boolean);
   $("prefs").onsubmit = async e => {
     e.preventDefault();
-    const avoid = $("avoid").value.split(",").map(s => s.trim()).filter(Boolean);
-    try { await B.setPrefs(avoid, +$("minrt").value, +$("minv").value); toast("Filters saved"); await refresh(); } catch (err) { toast(msg(err)); }
+    const prefs = {
+      emoji, about: $("about").value.trim() || undefined, era,
+      love: Object.keys(gstate).filter(c => gstate[c] === "love"), dislike: Object.keys(gstate).filter(c => gstate[c] === "dislike"),
+      fav: list($("fav").value), max_runtime: +$("maxrun").value || undefined
+    };
+    try {
+      await B.setProfile(JSON.parse(JSON.stringify(prefs)));
+      await B.setPrefs(list($("avoid").value), +$("minrt").value, +$("minv").value);
+      toast("Saved"); await refresh();
+    } catch (err) { toast(msg(err)); }
   };
+  bindGroups();
   document.querySelectorAll("[data-imp]").forEach(b => b.onclick = async () => {
     const k = b.dataset.imp;
     if (k !== "no") {
@@ -467,12 +601,93 @@ function renderMe() {
     }
     localStorage.setItem("mt.imported." + S.me, k); await refresh();
   });
-  document.querySelectorAll("[data-pin]").forEach(b => b.onclick = async () => {
-    const p = person(b.dataset.pin);
+  $("rn").onsubmit = async e => { e.preventDefault(); try { await B.rename($("name").value); toast("Renamed"); await refresh(); } catch (err) { toast(msg(err)); } };
+  $("cp").onsubmit = async e => {
+    e.preventDefault();
+    try { await B.changePin($("op").value, $("np").value); $("op").value = $("np").value = ""; toast("PIN changed. Other devices will ask for it."); }
+    catch (err) { toast(msg(err)); }
+  };
+  $("out").onclick = async () => { await B.leave(); S = null; hist = []; watchers = null; render(); };
+}
+
+/* ---------- groups and invites ---------- */
+function groupsPanel() {
+  return `<div class="panel"><h3>Groups</h3>
+    <p class="small" style="margin:0">You see the people you share a group with: their seen movies, ratings and watchlists. People in your other groups don't see each other.</p>
+    ${S.groups.map(g => `<div class="group">
+      <div class="row" style="justify-content:space-between"><b>${esc(g.name)}${g.home && g.name !== "Home" ? ` <span class="tag">Home</span>` : ""}</b>
+        <span class="small">${g.members.length} ${g.members.length === 1 ? "member" : "members"}</span></div>
+      <div class="row people">${g.members.map(m => person(m.id)).filter(Boolean).map(p =>
+        `<button data-prof="${p.id}" class="ghost">${esc(face(p) + label(p))}${g.members.find(m => m.id === p.id).admin ? " ★" : ""}</button>`).join("")}</div>
+      <div class="row">
+        <button data-share="${g.id}" class="primary">Invite link</button>
+        ${g.admin ? `<button data-newlink="${g.id}" class="ghost">New link</button><button data-rename="${g.id}" class="ghost">Rename</button>` : ""}
+        ${S.groups.length > 1 ? `<button data-leavegroup="${g.id}" class="ghost">Leave</button>` : ""}
+      </div>
+      ${g.home ? `<p class="small" style="margin:0">The Home link opens your household: share it only with family. For colleagues or friends, start a group below.</p>` : ""}
+    </div>`).join("")}
+    <form id="ng" class="row"><input id="ngn" maxlength="40" placeholder="New group, e.g. Work movies" style="flex:1" aria-label="New group name"><button>Start a group</button></form>
+    <p class="small" style="margin:0">★ = admin: can make a new link (the old one stops working) and rename the group.</p>
+  </div>`;
+}
+async function shareInvite(g) {
+  const url = inviteUrl(g.code);
+  const text = `Join “${g.name}” on Movie night, our movie tracker: ${url}`;
+  if (navigator.share) {
+    try { await navigator.share({ title: "Movie night", text: `Join “${g.name}” on Movie night`, url }); return; }
+    catch (e) { if (e.name === "AbortError") return; }
+  }
+  try { await navigator.clipboard.writeText(text); toast("Invite link copied"); }
+  catch { prompt("Copy this invite link:", url); }
+}
+function bindGroups() {
+  const byId = id => S.groups.find(g => g.id === id);
+  document.querySelectorAll("[data-share]").forEach(b => b.onclick = () => shareInvite(byId(b.dataset.share)));
+  document.querySelectorAll("[data-newlink]").forEach(b => b.onclick = async () => {
+    const g = byId(b.dataset.newlink);
+    if (!confirm(`Make a new invite link for ${g.name}? The old link${g.home ? " and the household code" : ""} will stop working for new sign-ins. People already in stay in.`)) return;
+    try { await B.newLink(g.id); await refresh(); toast("New link ready. Tap Invite link to share it."); } catch (err) { toast(msg(err)); }
+  });
+  document.querySelectorAll("[data-rename]").forEach(b => b.onclick = async () => {
+    const g = byId(b.dataset.rename);
+    const n = prompt("Group name", g.name); if (!n?.trim()) return;
+    try { await B.renameGroup(g.id, n.trim()); await refresh(); } catch (err) { toast(msg(err)); }
+  });
+  document.querySelectorAll("[data-leavegroup]").forEach(b => b.onclick = async () => {
+    const g = byId(b.dataset.leavegroup);
+    if (!confirm(`Leave ${g.name}? You'll stop seeing its members unless you share another group.`)) return;
+    try { await B.leaveGroup(g.id); await refresh(); toast(`You left ${esc(g.name)}`); } catch (err) { toast(msg(err)); }
+  });
+  document.querySelectorAll("[data-prof]").forEach(b => b.onclick = () => profileSheet(b.dataset.prof));
+  $("ng").onsubmit = async e => {
+    e.preventDefault();
+    const n = $("ngn").value.trim(); if (!n) return;
+    try {
+      const id = await B.newGroup(n); await refresh();
+      const g = byId(id); if (g) shareInvite(g);
+    } catch (err) { toast(msg(err)); }
+  };
+}
+function profileSheet(id) {
+  const p = person(id); if (!p) return;
+  const mine = S.groups.filter(g => g.members.some(m => m.id === id));
+  const canAdmin = mine.filter(g => g.admin && !g.members.find(m => m.id === id).admin);
+  $("sheetBody").innerHTML = `<button class="close" id="x" aria-label="Close">✕</button>
+    ${profileCard(p)}
+    <p class="small" style="margin:0">In ${esc(mine.map(g => g.name).join(", "))}.</p>
+    ${id === S.me ? "" : `<div class="row">
+      ${canAdmin.map(g => `<button class="ghost" data-mk="${g.id}">Make admin of ${esc(g.name)}</button>`).join("")}
+      <button class="ghost" id="rp">Reset PIN</button></div>`}`;
+  const d = $("sheet"); if (!d.open) d.showModal();
+  $("x").onclick = () => d.close();
+  bindFavs($("sheetBody"));
+  $("sheetBody").querySelectorAll("[data-mk]").forEach(b => b.onclick = async () => {
+    try { await B.makeAdmin(b.dataset.mk, id); d.close(); toast(`${esc(p.name)} is now an admin`); await refresh(); } catch (err) { toast(msg(err)); }
+  });
+  $("rp") && ($("rp").onclick = async () => {
     if (!confirm(`Reset ${p.name}'s PIN? They'll be signed out everywhere and choose a new one.`)) return;
     try { await B.resetPin(p.id); toast("PIN reset"); } catch (err) { toast(msg(err)); }
   });
-  $("out").onclick = async () => { await B.leave(); S = null; hist = []; render(); };
 }
 
 /* ------------------------------ toast ------------------------------ */

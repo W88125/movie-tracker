@@ -1,19 +1,21 @@
--- Movie tracker database (version 1)
+-- Movie tracker database (version 2: groups with invite links, taste profiles)
 -- Lives in the same Supabase project as the family wishlist: every table and
 -- function here starts with mt_ and never touches the wishlist's wl_ ones.
 -- Run in Supabase (safe to run again, it keeps your data):
---   SQL Editor -> New query -> paste this whole file -> change the code on the last line -> Run.
+--   SQL Editor -> New query -> paste this whole file -> Run.
+-- This file never sets the household code. Set it once with the line at the very end.
 --
 -- How access works (same idea as the wishlist)
 --  * Each device has an anonymous Supabase session ("Allow anonymous sign-ins"
 --    must be on under Authentication; the wishlist already needs it).
---  * The household code, a name and a 4-digit PIN unlock one person.
---    Wrong guesses are limited: 10 codes an hour per session, 5 PINs per person
---    before a 15 minute pause.
+--  * A group code (the household code, or a group's invite link), a name and a
+--    4-digit PIN unlock one person. Wrong guesses are limited: 10 codes an hour
+--    per session, 5 PINs per person before a 15 minute pause.
+--  * Groups: the household is the "Home" group. Anyone can start more groups
+--    (colleagues, friends) and share an invite link. You only see the people you
+--    share a group with, and only their marks, ratings and movie nights.
 --  * Tables are locked (row level security, no policies). The app only calls the
 --    mt_* functions below, which check who is asking.
---  * Everyone in the household sees each other's seen / not seen marks and ratings:
---    that is the point (finding what nobody has seen).
 --  * The movie catalog itself is a static file in the app (data/movies.json).
 
 
@@ -35,6 +37,9 @@ create table if not exists public.mt_people (
   pin_locked_until timestamptz,
   created_at timestamptz not null default now()
 );
+-- taste profile (version 2): {emoji, love:[genre letters], dislike:[...], fav:[actors/directors],
+--                             era: recent|any|classic, max_runtime: minutes|null, about: text}
+alter table public.mt_people add column if not exists prefs jsonb not null default '{}';
 create unique index if not exists mt_people_name_key on public.mt_people (lower(btrim(name)));
 
 create table if not exists public.mt_sessions (
@@ -72,14 +77,37 @@ create table if not exists public.mt_log (
 );
 create index if not exists mt_log_date on public.mt_log (watched_on desc);
 
+-- groups (version 2). The household is the "Home" group; its code is the household code.
+create table if not exists public.mt_groups (
+  id         uuid primary key default gen_random_uuid(),
+  name       text not null check (char_length(btrim(name)) between 1 and 40),
+  code       text not null check (char_length(btrim(code)) between 4 and 80),
+  home       boolean not null default false,
+  created_by uuid references public.mt_people(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists mt_groups_code_key on public.mt_groups (lower(btrim(code)));
+create unique index if not exists mt_groups_one_home on public.mt_groups (home) where home;
+
+create table if not exists public.mt_members (
+  group_id  uuid not null references public.mt_groups(id) on delete cascade,
+  person_id uuid not null references public.mt_people(id) on delete cascade,
+  admin     boolean not null default false,
+  joined_at timestamptz not null default now(),
+  primary key (group_id, person_id)
+);
+create index if not exists mt_members_person on public.mt_members (person_id);
+
 alter table public.mt_config   enable row level security;
 alter table public.mt_people   enable row level security;
 alter table public.mt_sessions enable row level security;
 alter table public.mt_tries    enable row level security;
 alter table public.mt_marks    enable row level security;
 alter table public.mt_log      enable row level security;
+alter table public.mt_groups   enable row level security;
+alter table public.mt_members  enable row level security;
 revoke all on public.mt_config, public.mt_people, public.mt_sessions, public.mt_tries,
-              public.mt_marks, public.mt_log from anon, authenticated;
+              public.mt_marks, public.mt_log, public.mt_groups, public.mt_members from anon, authenticated;
 
 
 -- ---------- helpers (not callable from the app) ----------
@@ -91,13 +119,40 @@ begin
   if v is null then raise exception 'not_joined'; end if;
   return v;
 end $$;
-revoke execute on function public.mt_viewer() from public, anon, authenticated;
 
+-- me plus everyone who shares a group with me
+create or replace function public.mt_circle(p_me uuid)
+returns setof uuid language sql stable security definer set search_path = public as $$
+  select p_me
+  union
+  select m2.person_id from mt_members m1 join mt_members m2 on m2.group_id = m1.group_id where m1.person_id = p_me;
+$$;
 
--- ---------- joining ----------
--- These return {"error": ...} instead of raising: an exception would undo the
--- count of wrong guesses.
+create or replace function public.mt_new_code()
+returns text language sql volatile as $$
+  select substr(replace(gen_random_uuid()::text, '-', ''), 1, 14);
+$$;
 
+-- the group a code opens: an invite code, or the household code (its Home group is made on first use)
+create or replace function public.mt_group_for(p_code text)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare g uuid; hc text;
+begin
+  if p_code is null or btrim(p_code) = '' then return null; end if;
+  select id into g from mt_groups where lower(btrim(code)) = lower(btrim(p_code));
+  if g is not null then return g; end if;
+  if exists (select 1 from mt_groups where home) then return null; end if;
+  select value #>> '{}' into hc from mt_config where key = 'household_code';
+  if hc is null or lower(btrim(hc)) in ('', 'change-me') or lower(btrim(hc)) <> lower(btrim(p_code)) then return null; end if;
+  insert into mt_groups (name, code, home) values ('Home', btrim(hc), true) returning id into g;
+  -- people who joined before groups existed belong to Home; the first one runs it
+  insert into mt_members (group_id, person_id, admin)
+  select g, p.id, row_number() over (order by p.created_at) = 1 from mt_people p
+  where not exists (select 1 from mt_members m where m.person_id = p.id);
+  return g;
+end $$;
+
+-- version 1 checked the household code directly; the household code now lives in the Home group
 create or replace function public.mt_check_code(p_code text)
 returns text language plpgsql security definer set search_path = public as $$
 declare tr mt_tries%rowtype;
@@ -106,8 +161,7 @@ begin
   insert into mt_tries (user_id) values (auth.uid())
   on conflict (user_id) do update set fails = mt_tries.fails returning * into tr;
   if tr.locked_until > now() then return 'too_many'; end if;
-  if exists (select 1 from mt_config c where c.key = 'household_code'
-             and lower(btrim(c.value #>> '{}')) = lower(btrim(p_code))) then
+  if mt_group_for(p_code) is not null then
     update mt_tries t set fails = 0, locked_until = null where t.user_id = auth.uid();
     return null;
   end if;
@@ -117,31 +171,47 @@ begin
   where t.user_id = auth.uid();
   return 'bad_code';
 end $$;
-revoke execute on function public.mt_check_code(text) from public, anon;
 
+revoke execute on function public.mt_viewer(), public.mt_circle(uuid), public.mt_group_for(text),
+  public.mt_check_code(text), public.mt_new_code() from public, anon, authenticated;
+
+
+-- ---------- joining ----------
+-- These return {"error": ...} instead of raising: an exception would undo the
+-- count of wrong guesses.
+
+-- the group's name and its members, once the code is right
 create or replace function public.mt_names(p_code text)
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare e text := mt_check_code(p_code);
+declare e text := mt_check_code(p_code); g uuid;
 begin
   if e is not null then return jsonb_build_object('error', e); end if;
-  return jsonb_build_object('people', coalesce((
-    select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'has_pin', p.pin_hash is not null) order by lower(p.name))
-    from mt_people p), '[]'::jsonb));
+  g := mt_group_for(p_code);
+  return jsonb_build_object(
+    'group', (select name from mt_groups where id = g),
+    'people', coalesce((
+      select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'has_pin', p.pin_hash is not null,
+                                          'emoji', p.prefs->>'emoji') order by lower(p.name))
+      from mt_people p join mt_members m on m.person_id = p.id where m.group_id = g), '[]'::jsonb));
 end $$;
 
--- signs this device in as a person. Without a PIN yet, p_pin becomes their PIN.
+-- signs this device in as a person of the code's group. Without a PIN yet, p_pin becomes their PIN.
 create or replace function public.mt_join(p_code text, p_person uuid, p_name text, p_pin text)
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare e text := mt_check_code(p_code); who mt_people%rowtype; n text := btrim(coalesce(p_name, '')); h text;
+declare e text := mt_check_code(p_code); who mt_people%rowtype; n text := btrim(coalesce(p_name, '')); h text; g uuid;
 begin
   if e is not null then return jsonb_build_object('error', e); end if;
+  g := mt_group_for(p_code);
   if p_pin is null or p_pin !~ '^[0-9]{4}$' then return jsonb_build_object('error', 'pin_format'); end if;
   if p_person is null then
     if n = '' then return jsonb_build_object('error', 'name_required'); end if;
     insert into mt_people (name) values (n) on conflict do nothing returning * into who;
     if who.id is null then return jsonb_build_object('error', 'name_taken'); end if;
+    insert into mt_members (group_id, person_id, admin)
+    values (g, who.id, not exists (select 1 from mt_members m where m.group_id = g and m.admin));
   else
-    select * into who from mt_people p where p.id = p_person for update;
+    select * into who from mt_people p where p.id = p_person
+       and exists (select 1 from mt_members m where m.group_id = g and m.person_id = p.id) for update;
     if who.id is null then return jsonb_build_object('error', 'not_allowed'); end if;
   end if;
   h := encode(sha256(convert_to(who.id::text || ':' || p_pin, 'UTF8')), 'hex');
@@ -166,33 +236,131 @@ returns void language sql security definer set search_path = public as $$
   delete from mt_sessions s where s.user_id = auth.uid();
 $$;
 
--- forgotten PIN: any member can clear one. That person is signed out everywhere
--- and chooses a new PIN, so a reset never goes unnoticed.
+-- forgotten PIN: anyone who shares a group with that person can clear it. They are
+-- signed out everywhere and choose a new PIN, so a reset never goes unnoticed.
 create or replace function public.mt_reset_pin(p_person uuid)
 returns void language plpgsql security definer set search_path = public as $$
 begin
-  perform mt_viewer();
+  if p_person not in (select mt_circle(mt_viewer())) then raise exception 'not_allowed'; end if;
   update mt_people p set pin_hash = null, pin_fails = 0, pin_locked_until = null where p.id = p_person;
   delete from mt_sessions s where s.person_id = p_person;
+end $$;
+
+create or replace function public.mt_change_pin(p_old text, p_new text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare me uuid := mt_viewer(); who mt_people%rowtype;
+begin
+  if p_new is null or p_new !~ '^[0-9]{4}$' then return jsonb_build_object('error', 'pin_format'); end if;
+  select * into who from mt_people p where p.id = me for update;
+  if who.pin_locked_until > now() then return jsonb_build_object('error', 'pin_locked'); end if;
+  if who.pin_hash <> encode(sha256(convert_to(me::text || ':' || coalesce(p_old, ''), 'UTF8')), 'hex') then
+    update mt_people p set
+      pin_fails = case when who.pin_fails >= 4 then 0 else who.pin_fails + 1 end,
+      pin_locked_until = case when who.pin_fails >= 4 then now() + interval '15 minutes' end
+    where p.id = me;
+    return jsonb_build_object('error', 'bad_pin');
+  end if;
+  update mt_people p set pin_hash = encode(sha256(convert_to(me::text || ':' || p_new, 'UTF8')), 'hex'), pin_fails = 0
+  where p.id = me;
+  -- other devices signed in as me must use the new PIN
+  delete from mt_sessions s where s.person_id = me and s.user_id <> auth.uid();
+  return '{}'::jsonb;
+end $$;
+
+
+-- ---------- groups ----------
+-- join another group from an invite link while signed in
+create or replace function public.mt_join_group(p_code text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare me uuid := mt_viewer(); e text := mt_check_code(p_code); g uuid;
+begin
+  if e is not null then return jsonb_build_object('error', e); end if;
+  g := mt_group_for(p_code);
+  insert into mt_members (group_id, person_id, admin)
+  values (g, me, not exists (select 1 from mt_members m where m.group_id = g and m.admin))
+  on conflict do nothing;
+  return jsonb_build_object('group', g, 'name', (select name from mt_groups where id = g));
+end $$;
+
+create or replace function public.mt_new_group(p_name text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare me uuid := mt_viewer(); n text := btrim(coalesce(p_name, '')); g uuid;
+begin
+  if n = '' or char_length(n) > 40 then return jsonb_build_object('error', 'name_required'); end if;
+  if (select count(*) from mt_groups where created_by = me) >= 10 then return jsonb_build_object('error', 'too_many_groups'); end if;
+  insert into mt_groups (name, code, created_by) values (n, mt_new_code(), me) returning id into g;
+  insert into mt_members (group_id, person_id, admin) values (g, me, true);
+  return jsonb_build_object('group', g);
+end $$;
+
+-- admins only: a new invite code (the old link stops working). For Home this is the household code.
+create or replace function public.mt_new_link(p_group uuid)
+returns text language plpgsql security definer set search_path = public as $$
+declare me uuid := mt_viewer(); c text := mt_new_code();
+begin
+  if not exists (select 1 from mt_members m where m.group_id = p_group and m.person_id = me and m.admin) then raise exception 'not_allowed'; end if;
+  update mt_groups set code = c where id = p_group;
+  return c;
+end $$;
+
+create or replace function public.mt_rename_group(p_group uuid, p_name text)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := mt_viewer(); n text := btrim(coalesce(p_name, ''));
+begin
+  if not exists (select 1 from mt_members m where m.group_id = p_group and m.person_id = me and m.admin) then raise exception 'not_allowed'; end if;
+  if n = '' or char_length(n) > 40 then raise exception 'name_required'; end if;
+  update mt_groups set name = n where id = p_group;
+end $$;
+
+-- admins only: make another member admin too
+create or replace function public.mt_make_admin(p_group uuid, p_person uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := mt_viewer();
+begin
+  if not exists (select 1 from mt_members m where m.group_id = p_group and m.person_id = me and m.admin) then raise exception 'not_allowed'; end if;
+  update mt_members set admin = true where group_id = p_group and person_id = p_person;
+end $$;
+
+-- leave a group (not your last one). A group left empty is deleted; one left
+-- without an admin gets its longest-standing member as admin.
+create or replace function public.mt_leave_group(p_group uuid)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare me uuid := mt_viewer();
+begin
+  if (select count(*) from mt_members where person_id = me) <= 1 then return jsonb_build_object('error', 'last_group'); end if;
+  delete from mt_members where group_id = p_group and person_id = me;
+  if not exists (select 1 from mt_members where group_id = p_group) then
+    delete from mt_groups where id = p_group and not home;
+  elsif not exists (select 1 from mt_members where group_id = p_group and admin) then
+    update mt_members set admin = true
+    where group_id = p_group and person_id = (select person_id from mt_members where group_id = p_group order by joined_at limit 1);
+  end if;
+  return '{}'::jsonb;
 end $$;
 
 
 -- ---------- reading ----------
 create or replace function public.mt_state()
 returns jsonb language plpgsql stable security definer set search_path = public as $$
-declare me uuid := mt_viewer();
+declare me uuid := mt_viewer(); circle uuid[];
 begin
+  select array_agg(c) into circle from mt_circle(me) c;
   return jsonb_build_object(
     'me', me,
     'people', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'avoid', p.avoid,
-                'min_rt', p.min_rt, 'min_vote', p.min_vote, 'joined', p.joined) order by p.created_at)
-              from mt_people p), '[]'::jsonb),
+                'min_rt', p.min_rt, 'min_vote', p.min_vote, 'joined', p.joined, 'prefs', p.prefs) order by p.created_at)
+              from mt_people p where p.id = any(circle)), '[]'::jsonb),
+    'groups', coalesce((select jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name, 'home', g.home, 'code', g.code,
+                'admin', mm.admin, 'members', (select jsonb_agg(jsonb_build_object('id', x.person_id, 'admin', x.admin) order by x.joined_at)
+                                              from mt_members x where x.group_id = g.id)) order by g.home desc, mm.joined_at)
+              from mt_groups g join mt_members mm on mm.group_id = g.id and mm.person_id = me), '[]'::jsonb),
     'marks', coalesce((select jsonb_agg(jsonb_build_object('p', m.person_id, 'm', m.movie_id, 's', m.status,
                 'r', m.rating, 'w', m.want, 'n', m.note))
-              from mt_marks m), '[]'::jsonb),
-    'log', coalesce((select jsonb_agg(jsonb_build_object('id', l.id, 'm', l.movie_id, 'd', l.watched_on, 'people', l.people)
+              from mt_marks m where m.person_id = any(circle)), '[]'::jsonb),
+    'log', coalesce((select jsonb_agg(jsonb_build_object('id', l.id, 'm', l.movie_id, 'd', l.watched_on,
+                'people', (select jsonb_agg(u) from unnest(l.people) u where u = any(circle)))
                 order by l.watched_on desc, l.created_at desc)
-              from (select * from mt_log order by watched_on desc, created_at desc limit 300) l), '[]'::jsonb)
+              from (select * from mt_log where people && circle order by watched_on desc, created_at desc limit 300) l), '[]'::jsonb)
   );
 end $$;
 
@@ -248,6 +416,38 @@ begin
   where p.id = me;
 end $$;
 
+-- taste profile: only known keys are kept, each checked
+create or replace function public.mt_set_profile(p_prefs jsonb)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := mt_viewer(); clean jsonb := '{}'; k text; rt int;
+begin
+  if jsonb_typeof(p_prefs) <> 'object' or length(p_prefs::text) > 4000 then raise exception 'bad_input'; end if;
+  if char_length(coalesce(p_prefs->>'emoji', '')) between 1 and 8 then
+    clean := clean || jsonb_build_object('emoji', p_prefs->>'emoji');
+  end if;
+  -- genre letters, as in data/movies.json
+  foreach k in array array['love', 'dislike'] loop
+    if jsonb_typeof(p_prefs->k) = 'array' then
+      clean := clean || jsonb_build_object(k, coalesce((select jsonb_agg(distinct v) from jsonb_array_elements_text(p_prefs->k) v
+                                                        where v ~ '^[A-Z]$'), '[]'::jsonb));
+    end if;
+  end loop;
+  -- favourite actors and directors
+  if jsonb_typeof(p_prefs->'fav') = 'array' then
+    clean := clean || jsonb_build_object('fav', coalesce((select jsonb_agg(distinct btrim(v)) from
+      (select v from jsonb_array_elements_text(p_prefs->'fav') v limit 30) s where btrim(v) <> '' and char_length(v) <= 60), '[]'::jsonb));
+  end if;
+  if p_prefs->>'era' in ('recent', 'any', 'classic') then clean := clean || jsonb_build_object('era', p_prefs->>'era'); end if;
+  if jsonb_typeof(p_prefs->'max_runtime') = 'number' then
+    rt := (p_prefs->>'max_runtime')::numeric::int;
+    if rt between 60 and 300 then clean := clean || jsonb_build_object('max_runtime', rt); end if;
+  end if;
+  if char_length(btrim(coalesce(p_prefs->>'about', ''))) between 1 and 200 then
+    clean := clean || jsonb_build_object('about', btrim(p_prefs->>'about'));
+  end if;
+  update mt_people p set prefs = clean where p.id = me;
+end $$;
+
 create or replace function public.mt_rename(p_name text)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare me uuid := mt_viewer(); n text := btrim(coalesce(p_name, ''));
@@ -260,14 +460,14 @@ begin
   return '{}'::jsonb;
 end $$;
 
--- "We watched it": logs the night and marks it seen for everyone who watched.
--- Your own rating is saved too; the others rate it themselves.
+-- "We watched it": logs the night and marks it seen for everyone who watched
+-- (only people you share a group with). Your own rating is saved too.
 create or replace function public.mt_watched(p_movie text, p_people uuid[], p_on date default current_date, p_rating int default null)
 returns uuid language plpgsql security definer set search_path = public as $$
 declare me uuid := mt_viewer(); pid uuid; lid uuid;
 begin
   if p_people is null or not (me = any(p_people)) then p_people := array_append(coalesce(p_people, '{}'), me); end if;
-  if exists (select 1 from unnest(p_people) u where u not in (select id from mt_people)) then raise exception 'not_allowed'; end if;
+  if exists (select 1 from unnest(p_people) u where u not in (select mt_circle(me))) then raise exception 'not_allowed'; end if;
   insert into mt_log (movie_id, watched_on, people, added_by) values (p_movie, coalesce(p_on, current_date), p_people, me)
   returning id into lid;
   foreach pid in array p_people loop
@@ -281,30 +481,39 @@ begin
   return lid;
 end $$;
 
+-- remove a movie night you were part of (the seen marks stay)
 create or replace function public.mt_unlog(p_id uuid)
 returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := mt_viewer();
 begin
-  perform mt_viewer();
-  delete from mt_log l where l.id = p_id;
+  delete from mt_log l where l.id = p_id and me = any(l.people);
 end $$;
 
 
 -- ---------- who may call what ----------
-revoke execute on function public.mt_names(text), public.mt_join(text, uuid, text, text), public.mt_leave(),
-  public.mt_reset_pin(uuid), public.mt_state(), public.mt_mark(text, text, int, boolean, text, boolean, boolean),
-  public.mt_mark_many(jsonb), public.mt_set_prefs(text[], int, numeric), public.mt_rename(text),
-  public.mt_watched(text, uuid[], date, int), public.mt_unlog(uuid) from public, anon;
-grant execute on function public.mt_names(text), public.mt_join(text, uuid, text, text), public.mt_leave(),
-  public.mt_reset_pin(uuid), public.mt_state(), public.mt_mark(text, text, int, boolean, text, boolean, boolean),
-  public.mt_mark_many(jsonb), public.mt_set_prefs(text[], int, numeric), public.mt_rename(text),
-  public.mt_watched(text, uuid[], date, int), public.mt_unlog(uuid) to authenticated;
+do $$
+declare f text;
+begin
+  foreach f in array array[
+    'mt_names(text)', 'mt_join(text, uuid, text, text)', 'mt_leave()', 'mt_reset_pin(uuid)', 'mt_change_pin(text, text)',
+    'mt_join_group(text)', 'mt_new_group(text)', 'mt_new_link(uuid)', 'mt_rename_group(uuid, text)', 'mt_make_admin(uuid, uuid)',
+    'mt_leave_group(uuid)', 'mt_state()', 'mt_mark(text, text, int, boolean, text, boolean, boolean)', 'mt_mark_many(jsonb)',
+    'mt_set_prefs(text[], int, numeric)', 'mt_set_profile(jsonb)', 'mt_rename(text)', 'mt_watched(text, uuid[], date, int)',
+    'mt_unlog(uuid)'] loop
+    execute 'revoke execute on function public.' || f || ' from public, anon';
+    execute 'grant execute on function public.' || f || ' to authenticated';
+  end loop;
+end $$;
 
 
--- ---------- household code ----------
--- Change 'change-me' before the first run. Re-running the file never overwrites a code you set.
--- Pick something hard to guess (three unrelated words): the app's address is public.
--- To change it later, run on its own:
---   update public.mt_config set value = to_jsonb('new-code'::text) where key = 'household_code';
-insert into public.mt_config (key, value) values ('household_code', to_jsonb('change-me'::text))
-on conflict (key) do update set value = excluded.value
-where public.mt_config.value = to_jsonb('change-me'::text);
+-- ---------- household code (run once, on its own) ----------
+-- The household code opens the Home group. Set it once with this line, replacing
+-- TYPE-YOUR-CODE-HERE (keep the quotes). Pick something hard to guess, such as three
+-- unrelated words: the app's address is public. Capitals don't matter.
+--
+--   insert into public.mt_config (key, value) values ('household_code', to_jsonb('TYPE-YOUR-CODE-HERE'::text))
+--   on conflict (key) do update set value = excluded.value;
+--
+-- Once someone has signed in with it, it lives in the Home group. To change it then, use
+-- "New link" on the Home group in the app (Me -> Groups), or run:
+--   update public.mt_groups set code = 'new-code' where home;

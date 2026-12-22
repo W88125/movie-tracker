@@ -8,6 +8,9 @@ Our movie tracker for two (or more): swipe through movies you've seen, keep a wa
 - **Filters.** Each person sets the actors they'd rather skip and minimum scores (Rotten Tomatoes 50% and TMDB 5/10, which is 2.5 stars, by default). On Tonight, the strictest filters of everyone watching apply.
 - **Swipe.** Right for seen, left for not seen, skip, ♥ want, undo. Filter by genre.
 - **Lists.** Watchlist, nobody has seen, what each person has seen, seen by all, ratings and past movie nights. Search the catalog by title, actor or director. Tap a movie for its details, trailer, your rating and a note.
+- **Groups and invite links.** The household is the Home group, opened with the household code. Anyone can start more groups (colleagues, friends) under **Me → Groups** and share an invite link; whoever opens it picks "I'm new", a name and a PIN. You only see people you share a group with, and people in your other groups never see each other. Tonight picks for you and your Home group by default; tap others in for a movie night together. Group admins (★) can make a new link, which stops the old one working.
+- **Taste profile.** An emoji, a line about you, genres you love or usually skip, favourite actors and directors, recent films or classics, the longest movie you'll sit through, actors to skip and minimum scores. Tonight boosts what the people watching love and shows why. Your profile also shows what you've seen, your average rating, top genres and all-time favourites; tap someone in a group to see theirs.
+- **Account.** Rename, change your PIN (other devices then ask for it), reset a forgotten PIN for someone in your groups.
 - **Catalog.** About 400 films, from classics to 2026 releases, with posters, trailers, cast and scores from TMDB.
 
 ## Try it on your computer
@@ -25,8 +28,9 @@ Open http://127.0.0.1:5174/?demo. Demo mode keeps sample data in your browser: t
 The app shares the family wishlist's Supabase project. Its tables and functions all start with `mt_`; the wishlist's start with `wl_`, and neither app can read the other's data.
 
 1. Open the Supabase project, then **SQL Editor → New query**.
-2. Paste all of `supabase/schema.sql`, replace `change-me` on the last line with your household code, and click **Run**.
-3. **Allow anonymous sign-ins** must be on under **Authentication → Sign In / Providers**. The wishlist already needs it.
+2. Paste all of `supabase/schema.sql` and click **Run**. Running it again later is safe and keeps your data.
+3. Set the household code once with the line at the end of the file (it is commented out: copy it into a new query, put your code in, and run it).
+4. **Allow anonymous sign-ins** must be on under **Authentication → Sign In / Providers**. The wishlist already needs it.
 
 `config.js` already holds the project's address and its public key. That key is meant to be public. The household code and the PINs protect the data.
 

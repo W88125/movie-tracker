@@ -98,3 +98,23 @@ dialog::backdrop{background:#000a}
 @media(prefers-reduced-motion:reduce){.card,.meter div{transition:none}}
 .big .acts2{grid-column:1/-1;gap:6px}
 .big .acts2>*{flex:1 1 auto;justify-content:center}
+
+/* profile and groups */
+.avatar{font-size:44px;line-height:1;width:64px;height:64px;display:grid;place-items:center;background:var(--bg3);border-radius:18px;flex:none}
+.statrow{display:flex;gap:6px 14px;flex-wrap:wrap;font-size:14px;color:var(--mute)}
+.statrow b{color:var(--ink);font-size:17px}
+.favs{display:flex;gap:6px;overflow-x:auto;padding-top:4px}
+.favs button{padding:0;min-height:0;border-radius:8px;background:none;flex:none}
+.favs img{width:56px;aspect-ratio:2/3;object-fit:cover;border-radius:8px;display:block}
+.emojis{display:flex;gap:4px;flex-wrap:wrap}
+.emojis button{min-height:44px;width:44px;padding:0;font-size:22px;background:var(--bg3)}
+.emojis button[aria-pressed=true]{background:var(--seen)}
+.gchips{display:flex;gap:6px;flex-wrap:wrap}
+.gchips button{min-height:38px;padding:0 12px;font-size:14px}
+.gchips button.love{background:var(--want);color:#2a0010}
+.gchips button.love::before{content:"♥ "}
+.gchips button.dislike{background:#555;color:#ddd;text-decoration:line-through}
+.group{background:#ffffff08;border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.group .people button{min-height:36px;font-size:14px;padding:0 12px}
+.group .row>button{min-height:40px;font-size:14px}
+#prefs .row>label{min-width:9.5em}
