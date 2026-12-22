@@ -2,7 +2,7 @@
 .tmdb-key
 .env*
 
-# private notes and the old Claude artifact (its posters are 20 MB)
+# private notes, and the old Claude artifact folder if it is ever restored (20 MB of posters)
 NOTES.md
 swipe/
 

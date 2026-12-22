@@ -4,7 +4,7 @@ const fs = require("fs"), path = require("path"), zlib = require("zlib");
 const out = path.join(__dirname, "..", "icons");
 fs.mkdirSync(out, { recursive: true });
 
-const BG = [0x1a, 0x0c, 0x14], BG2 = [0x4a, 0x16, 0x30], YEL = [0xff, 0xd2, 0x3f], DARK = [0x2a, 0x10, 0x1e];
+const BG = [0x16, 0x08, 0x08], BG2 = [0x70, 0x15, 0x19], YEL = [0xff, 0xd2, 0x3f], DARK = [0x2a, 0x0c, 0x0c];
 
 function draw(size, pad) {           // pad: fraction of size kept empty around the circle (maskable needs more)
   const px = Buffer.alloc(size * size * 4), ss = 4;
