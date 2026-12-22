@@ -272,7 +272,7 @@ function marksBadges(m) {
     const x = mark(p.id, m.id); if (!x) return "";
     const label = face(p) + (p.id === S.me ? "Me" : p.name);
     const n = isTV(m) ? watchedCount(p.id, m) : 0;
-    const bits = [x.s === "seen" ? "✓" : x.s === "unseen" ? "✗" : x.s === "skip" ? "?" : "", n ? n + "/" + totalEps(m) : "", x.r ? x.r + "/10" : "", x.w ? "♥" : ""].filter(Boolean).join(" ");
+    const bits = [x.s === "seen" ? "✓" : x.s === "unseen" ? "✗" : x.s === "skip" ? "?" : x.s === "nope" ? "🚫" : "", n ? n + "/" + totalEps(m) : "", x.r ? x.r + "/10" : "", x.w ? "♥" : ""].filter(Boolean).join(" ");
     if (!bits) return "";
     return `<span class="mk ${x.s === "seen" ? "seen" : x.w ? "want" : x.s === "unseen" ? "unseen" : ""}">${esc(label)} ${bits}</span>`;
   }).join("");
@@ -291,14 +291,17 @@ function renderSwipe() {
     <div class="acts">
       <button class="b-no" data-a="unseen">← Not seen</button>
       <button class="b-undo" data-a="undo" ${hist.length ? "" : "disabled"} aria-label="Undo last swipe">↶</button>
-      <button data-a="skip">Skip</button>
       <button class="b-want" data-a="want" aria-pressed="${!!(q[0] && mark(S.me, q[0].id)?.w)}" ${q.length ? "" : "disabled"} aria-label="Add to my watchlist">♥ Want</button>
       <button class="b-yes" data-a="seen">Seen →</button>
     </div>
-    <p class="small keyhint" style="margin:0">Keys: → seen, ← not seen, ↓ skip, W want, Backspace undo.</p>`;
+    <div class="acts acts-more">
+      <button class="ghost" data-a="skip">🤔 Not sure</button>
+      <button class="ghost" data-a="nope">🚫 Not interested</button>
+    </div>
+    <p class="small keyhint" style="margin:0">Keys: → seen, ← not seen, ↓ not sure, ↑ not interested, W want, Backspace undo.</p>`;
   bindGenres(); bindKind();
   if (!q.length) document.querySelectorAll(".acts button:not(.b-undo)").forEach(b => b.disabled = true);
-  document.querySelector(".acts").onclick = e => { const b = e.target.closest("button"); if (b) act(b.dataset.a); };
+  document.querySelectorAll(".acts").forEach(r => r.onclick = e => { const b = e.target.closest("button"); if (b) act(b.dataset.a); });
   // long titles or summaries: shorten the summary until the card fits its frame
   for (const c of document.querySelectorAll(".card")) {
     const p = c.querySelector("p"), g = c.querySelector(".gen");
@@ -311,7 +314,7 @@ function card(m, under) {
   return `<div class="card${under ? " under" : ""}" data-id="${m.id}">
     ${m.poster ? `<img class="poster" src="${IMG(m.poster)}" alt="" draggable="false" ${under ? 'loading="lazy"' : ""}>` : ""}
     <div class="gen">${genreTags(m)}</div>
-    <div class="stamp s">Seen</div><div class="stamp n">Not seen</div>
+    <div class="stamp s">Seen</div><div class="stamp n">Not seen</div><div class="stamp x">Not interested</div>
     <h2 class="${m.t.length > 34 ? "xlong" : m.t.length > 20 ? "long" : ""}">${esc(m.t)} <span class="y">${yearOf(m)}</span></h2><p>${esc(m.p)}</p>
     <div class="facts">${esc(scores(m))}</div>
     ${m.cast.length ? `<div class="cast">${esc(m.cast.slice(0, 3).join(", "))}</div>` : ""}
@@ -329,8 +332,9 @@ function act(a) {
   }
   hist.push({ m: m.id, prev: prev ? { ...prev } : null });
   if (hist.length > 50) hist.shift();
-  save(m.id, { s: a, ...(a === "seen" ? { w: false } : {}) });
+  save(m.id, { s: a, ...(a === "seen" || a === "nope" ? { w: false } : {}) });
   if (a === "seen") offerRating(m);
+  if (a === "nope") toast(tr(`Won't suggest <b>${esc(m.t)}</b> when you're watching`));
   renderSwipe();
 }
 function undo() {
@@ -344,18 +348,23 @@ function offerRating(m) {
   toast(`<span class="tmsg">Seen <b>${esc(m.t)}</b></span><button data-rate="${m.id}">${isTV(m) ? "Rate and track episodes" : "Rate it"}</button>`, true);
 }
 function bindDrag(el) {
-  let x0 = null, dx = 0;
-  const s = el.querySelector(".stamp.s"), n = el.querySelector(".stamp.n");
-  el.addEventListener("pointerdown", e => { if (e.target.closest("a")) return; x0 = e.clientX; dx = 0; el.classList.add("drag"); el.setPointerCapture(e.pointerId); });
+  // right: seen, left: not seen, up: not interested
+  let x0 = null, y0 = 0, dx = 0, dy = 0;
+  const s = el.querySelector(".stamp.s"), n = el.querySelector(".stamp.n"), x = el.querySelector(".stamp.x");
+  const up = () => -dy > 110 && -dy > Math.abs(dx) * 1.3;
+  el.addEventListener("pointerdown", e => { if (e.target.closest("a")) return; x0 = e.clientX; y0 = e.clientY; dx = dy = 0; el.classList.add("drag"); el.setPointerCapture(e.pointerId); });
   el.addEventListener("pointermove", e => {
-    if (x0 === null) return; dx = e.clientX - x0;
-    el.style.transform = `translateX(${dx}px) rotate(${dx / 18}deg)`;
-    s.style.opacity = Math.max(0, Math.min(1, dx / 90)); n.style.opacity = Math.max(0, Math.min(1, -dx / 90));
+    if (x0 === null) return; dx = e.clientX - x0; dy = Math.min(0, e.clientY - y0);
+    el.style.transform = `translate(${dx}px, ${dy}px) rotate(${dx / 18}deg)`;
+    const vert = -dy > Math.abs(dx) * 1.3;
+    s.style.opacity = vert ? 0 : Math.max(0, Math.min(1, dx / 90)); n.style.opacity = vert ? 0 : Math.max(0, Math.min(1, -dx / 90));
+    x.style.opacity = vert ? Math.max(0, Math.min(1, -dy / 110)) : 0;
   });
   const end = () => {
     if (x0 === null) return; x0 = null; el.classList.remove("drag");
-    if (Math.abs(dx) > 90) act(dx > 0 ? "seen" : "unseen");
-    else { el.style.transform = ""; s.style.opacity = 0; n.style.opacity = 0; }
+    if (up()) act("nope");
+    else if (Math.abs(dx) > 90) act(dx > 0 ? "seen" : "unseen");
+    else { el.style.transform = ""; s.style.opacity = n.style.opacity = x.style.opacity = 0; }
   };
   el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
 }
@@ -386,11 +395,12 @@ function picks() {
     if (x.r >= 8) loved.push({ m, r: x.r, p });
   }
   loved.sort((a, b) => b.r - a.r);
-  const out = [], hidden = { avoid: 0, score: 0, long: 0 };
+  const out = [], hidden = { avoid: 0, score: 0, long: 0, nope: 0 };
   for (const m of pool()) {
     if (!inGenres(m) || notTonight.has(m.id)) continue;
     if (m.date && m.date > today()) continue;
     if (who.some(p => status(p.id, m.id) === "seen")) continue;
+    if (who.some(p => status(p.id, m.id) === "nope")) { hidden.nope++; continue; }
     if (m.cast.some(c => avoid.has(c.toLowerCase()))) { hidden.avoid++; continue; }
     if ((m.rt != null && m.rt < minRt) || (m.vote != null && m.vote < minVote)) { hidden.score++; continue; }
     if (!isTV(m) && m.runtime && m.runtime > maxRun) { hidden.long++; continue; }
@@ -419,7 +429,7 @@ function picks() {
     sc += eraBonus(age);
     if (age <= 1) why.push("New this year");
     if (m.vote >= 7.5 || m.rt >= 90) why.push("Very well rated");
-    const notSeenBy = who.filter(p => status(p.id, m.id) === "unseen").length;
+    const notSeenBy = who.filter(p => status(p.id, m.id) === "unseen").length;   // "not interested" never gets here
     if (notSeenBy === who.length && who.length > 1) why.push("Nobody here has seen it");
     if (jitter) sc += (Math.sin(jitter * 997 + m.id.length * 31 + m.y) + 1) * 1.2;
     out.push({ m, sc, why });
@@ -439,7 +449,7 @@ function renderTonight() {
         `<button data-p="${p.id}" aria-pressed="${ids.includes(p.id)}">${esc(face(p) + label(p))}</button>`).join("")}</div>
       ${genreChips()}
       <p class="small" style="margin:0">Only ${kind === "tv" ? "series" : "films"} nobody watching has seen, with ${kind === "tv" ? "" : `RT ${minRt}%+ and `}TMDB ${minVote}+ (${(minVote / 2).toFixed(1).replace(".0", "")}/5) when known${maxRun < Infinity && kind !== "tv" ? `, up to ${Math.floor(maxRun / 60)}h${String(maxRun % 60).padStart(2, "0")}` : ""}.
-      ${hidden.avoid ? ` ${hidden.avoid} hidden for actors someone avoids.` : ""}${hidden.long ? ` ${hidden.long} too long.` : ""}</p>
+      ${hidden.nope ? ` ${hidden.nope} hidden: someone isn't interested.` : ""}${hidden.avoid ? ` ${hidden.avoid} hidden for actors someone avoids.` : ""}${hidden.long ? ` ${hidden.long} too long.` : ""}</p>
     </div>
     <div id="picks" style="display:flex;flex-direction:column;gap:10px">${out.slice(0, shown).map((x, i) => bigCard(x, i)).join("") ||
       `<div class="panel"><p style="margin:0">Nothing left with these filters. Try all genres, or swipe more ${things()}.</p></div>`}</div>
@@ -517,7 +527,7 @@ function listFor(seg) {
   const seenBy = m => ppl.filter(p => status(p, m.id) === "seen");
   const f = {
     want: m => ppl.some(p => mark(p, m.id)?.w),
-    none: m => !seenBy(m).length && ppl.some(p => status(p, m.id) === "unseen"),
+    none: m => !seenBy(m).length && ppl.some(p => ["unseen", "nope"].includes(status(p, m.id))),
     me: m => status(S.me, m.id) === "seen",
     all: m => seenBy(m).length === ppl.length,
     rated: m => ppl.some(p => mark(p, m.id)?.r),
@@ -575,7 +585,7 @@ function openSheet(id) {
   sheetId = id;
   const x = mark(S.me, id) || {};
   const progress = p => { if (!isTV(m)) return ""; const n = watchedCount(p, m); if (!n) return ""; const nx = nextEp(p, m); return `, ${n}/${totalEps(m)} episodes${nx ? " (next " + SE(...nx) + ")" : ""}`; };
-  const rest = others().filter(p => closeIds().includes(p.id) || mark(p.id, id)?.s || mark(p.id, id)?.r).map(p => { const y = mark(p.id, id); return `<li>${esc(face(p) + p.name)}: ${y?.s === "seen" ? "seen" : y?.s === "unseen" ? "not seen" : y?.s === "skip" ? "not sure" : "not sorted yet"}${progress(p.id)}${y?.r ? `, ${y.r}/10` : ""}${y?.w ? ", wants to watch" : ""}${y?.n ? ` — “${esc(y.n)}”` : ""}</li>`; }).join("");
+  const rest = others().filter(p => closeIds().includes(p.id) || mark(p.id, id)?.s || mark(p.id, id)?.r).map(p => { const y = mark(p.id, id); return `<li>${esc(face(p) + p.name)}: ${y?.s === "seen" ? "seen" : y?.s === "unseen" ? "not seen" : y?.s === "skip" ? "not sure" : y?.s === "nope" ? "not interested" : "not sorted yet"}${progress(p.id)}${y?.r ? `, ${y.r}/10` : ""}${y?.w ? ", wants to watch" : ""}${y?.n ? ` — “${esc(y.n)}”` : ""}</li>`; }).join("");
   const nights = S.log.filter(l => l.m === id);
   $("sheetBody").innerHTML = `
     <button class="close" id="x" aria-label="Close">✕</button>
@@ -589,7 +599,7 @@ function openSheet(id) {
     ${m.cast.length ? `<p class="small" style="margin:0">With ${esc(m.cast.slice(0, 6).join(", "))}</p>` : ""}
     ${isTV(m) ? `<div id="epsBox">${epsBox(m)}</div>` : ""}
     <h3>Me</h3>
-    <div class="seg" id="st">${[["seen", "Seen"], ["unseen", "Not seen"], ["skip", "Not sure"]].map(([k, n]) => `<button data-s="${k}" aria-pressed="${x.s === k}">${n}</button>`).join("")}</div>
+    <div class="seg" id="st">${[["seen", "Seen"], ["unseen", "Not seen"], ["skip", "Not sure"], ["nope", "Not interested"]].map(([k, n]) => `<button data-s="${k}" aria-pressed="${x.s === k}">${n}</button>`).join("")}</div>
     <div><div class="small">My rating</div><div class="rate" id="rate">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<button data-r="${n}" aria-pressed="${x.r === n}">${n}</button>`).join("")}</div></div>
     <button class="b-want" id="want" aria-pressed="${!!x.w}">♥ ${x.w ? "On my watchlist" : "Add to my watchlist"}</button>
     <label>Note<textarea id="note" maxlength="300" rows="2" placeholder="Optional">${esc(x.n || "")}</textarea></label>
@@ -604,7 +614,7 @@ function openSheet(id) {
   if (isTV(m)) bindEps(m);
   $("x").onclick = () => d.close();
   $("done").onclick = () => d.close();
-  $("st").onclick = e => { const b = e.target.closest("button"); if (!b) return; const s = x.s === b.dataset.s ? null : b.dataset.s; save(id, { s, keep: false, r: x.r ?? null, ...(s === "seen" ? { w: false } : {}) }); openSheet(id); };
+  $("st").onclick = e => { const b = e.target.closest("button"); if (!b) return; const s = x.s === b.dataset.s ? null : b.dataset.s; save(id, { s, keep: false, r: x.r ?? null, ...(s === "seen" || s === "nope" ? { w: false } : {}) }); openSheet(id); };
   $("rate").onclick = e => { const b = e.target.closest("button"); if (!b) return; const r = +b.dataset.r === x.r ? null : +b.dataset.r; save(id, { r, s: x.s ?? (r ? "seen" : null), keep: false }); openSheet(id); };
   $("want").onclick = () => { save(id, { w: !x.w }); openSheet(id); };
   $("note").onchange = () => save(id, { n: $("note").value });
@@ -1010,7 +1020,7 @@ $("tabs").onclick = e => {
 };
 addEventListener("keydown", e => {
   if (!S || view !== "swipe" || $("sheet").open || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
-  const k = { ArrowRight: "seen", ArrowLeft: "unseen", ArrowDown: "skip", w: "want", W: "want", Backspace: "undo", z: "undo" }[e.key];
+  const k = { ArrowRight: "seen", ArrowLeft: "unseen", ArrowDown: "skip", ArrowUp: "nope", w: "want", W: "want", Backspace: "undo", z: "undo" }[e.key];
   if (k) { e.preventDefault(); act(k); }
 });
 // pick up the other person's changes

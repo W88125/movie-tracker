@@ -34,7 +34,7 @@ label{display:flex;flex-direction:column;gap:4px;font-weight:500}
 .pin{letter-spacing:.5em;font-size:24px;text-align:center;width:8em}
 
 /* swipe deck */
-#deck{position:relative;height:clamp(320px,calc(100svh - 430px - env(safe-area-inset-bottom,0px)),560px)}
+#deck{position:relative;height:clamp(300px,calc(100svh - 476px - env(safe-area-inset-bottom,0px)),560px)}
 .card{position:absolute;inset:0;border-radius:22px;padding:20px;display:flex;flex-direction:column;justify-content:flex-end;overflow:hidden;box-shadow:0 8px 20px #0007;touch-action:none;user-select:none;transition:transform .25s ease;background:var(--bg3)}
 .card.drag{transition:none}
 .card.under{transform:scale(.96) translateY(8px);filter:brightness(.7)}
@@ -53,9 +53,12 @@ label{display:flex;flex-direction:column;gap:4px;font-weight:500}
 .stamp{position:absolute;top:26px;padding:4px 14px;border:4px solid;border-radius:10px;font:400 38px/1 "Bebas Neue",Impact,sans-serif;opacity:0;transform:rotate(-12deg);z-index:3!important;background:#0008}
 .stamp.s{left:20px;color:var(--seen)}
 .stamp.n{right:20px;color:#fff;transform:rotate(12deg)}
+.stamp.x{left:50%;top:auto;bottom:34%;color:#ff8a8a;transform:translateX(-50%) rotate(-6deg);white-space:nowrap}
 .empty{position:absolute;inset:0;display:grid;place-content:center;text-align:center;gap:10px;border:2px dashed #fff3;border-radius:22px;padding:24px}
-.acts{display:grid;grid-template-columns:1fr auto auto auto 1fr;gap:6px}
+.acts{display:grid;grid-template-columns:1fr auto auto 1fr;gap:6px}
 .acts button{min-height:56px;font-weight:700;font-size:16px;white-space:nowrap;padding:0 10px}
+.acts.acts-more{grid-template-columns:1fr 1fr;margin-top:-2px}
+.acts.acts-more button{min-height:40px;font-size:14px;font-weight:600}
 .b-no{background:var(--no);color:#10131f}
 .b-yes{background:var(--seen);color:#2a1a00}
 .b-want[aria-pressed=true]{background:var(--want);color:#2a0010}
@@ -188,3 +191,7 @@ label.check input{margin-top:2px;width:18px;height:18px;min-height:0;flex:none;p
 .card h2.long{font-size:clamp(30px,8vw,42px)}
 .card h2.xlong{font-size:clamp(26px,7vw,34px)}
 @media (max-height:780px){.card h2.long{font-size:clamp(26px,7vw,34px)}.card h2.xlong{font-size:clamp(22px,6vw,28px)}}
+
+/* my answer on a movie: 4 choices in a 2 x 2 grid on narrow screens */
+#st{display:grid;grid-template-columns:repeat(4,auto)}
+@media(max-width:480px){#st{grid-template-columns:1fr 1fr}}

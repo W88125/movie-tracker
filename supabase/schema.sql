@@ -1,4 +1,4 @@
--- Movie tracker database (version 4: groups with invite links, taste profiles, feedback, TV episodes)
+-- Movie tracker database (version 5: groups with invite links, taste profiles, feedback, TV episodes, "not interested")
 -- Lives in the same Supabase project as the family wishlist: every table and
 -- function here starts with mt_ and never touches the wishlist's wl_ ones.
 -- Run in Supabase (safe to run again, it keeps your data):
@@ -59,13 +59,16 @@ create table if not exists public.mt_tries (
 create table if not exists public.mt_marks (
   person_id  uuid not null references public.mt_people(id) on delete cascade,
   movie_id   text not null check (movie_id ~ '^[a-z0-9-]{1,120}$'),
-  status     text check (status in ('seen', 'unseen', 'skip')),
+  status     text check (status in ('seen', 'unseen', 'skip', 'nope')),   -- skip = not sure, nope = not interested
   rating     smallint check (rating between 1 and 10),
   want       boolean not null default false,             -- on this person's watchlist
   note       text check (note is null or char_length(note) <= 300),
   updated_at timestamptz not null default now(),
   primary key (person_id, movie_id)
 );
+-- version 5 adds 'nope' (not interested): upgrade the check on databases made before
+alter table public.mt_marks drop constraint if exists mt_marks_status_check;
+alter table public.mt_marks add constraint mt_marks_status_check check (status in ('seen', 'unseen', 'skip', 'nope'));
 
 -- movie nights: what was watched, when, and by whom
 create table if not exists public.mt_log (
