@@ -1,7 +1,7 @@
 // Lets the app open from the home screen and show the last version without a connection.
 // Always asks the network first, so updates arrive straight away; the copy is only a fallback.
 // Your marks (Supabase) and the posters (TMDB) are never stored here.
-const CACHE = 'movies-v8';
+const CACHE = 'movies-v9';
 const SHELL = ['./', 'index.html', 'style.css', 'config.js', 'js/app.js', 'js/backend.js', 'js/install.js', 'data/movies.json', 'data/series.json', 'manifest.webmanifest', 'icons/icon-192.png'];
 
 self.addEventListener('install', e => {

@@ -9,6 +9,14 @@ const keepError = m => { recentErrors.push(String(m).slice(0, 200)); if (recentE
 addEventListener("error", e => keepError(e.message + (e.filename ? " @" + e.filename.split("/").pop() + ":" + e.lineno : "")));
 addEventListener("unhandledrejection", e => keepError("promise: " + (e.reason?.message || e.reason)));
 
+// language: French or English, per device (default: the phone's language)
+const LANG = ["fr", "en"].includes(localStorage.getItem("mt.lang")) ? localStorage.getItem("mt.lang") : (navigator.language || "").toLowerCase().startsWith("fr") ? "fr" : "en";
+document.documentElement.lang = LANG;
+const GENRES_FR = { Z: "Français", A: "Action", V: "Aventure", S: "Science-fiction", F: "Fantastique", C: "Comédie", N: "Animation", K: "Policier et casse",
+  T: "Thriller", M: "Mystère", D: "Drame", R: "Romance", H: "Horreur", U: "Super-héros", W: "Guerre", X: "Arts martiaux", Y: "Comédie musicale", L: "Famille" };
+document.getElementById("langBtn").textContent = LANG === "fr" ? "EN" : "FR";
+document.getElementById("langBtn").onclick = () => { localStorage.setItem("mt.lang", LANG === "fr" ? "en" : "fr"); location.reload(); };
+
 const C = window.MT_CONFIG || {};
 let B;
 try { B = makeBackend(C); } catch (e) { document.getElementById("view").innerHTML = `<p class="err">${e.message}</p>`; throw e; }
@@ -242,7 +250,7 @@ const scores = m => isTV(m)
   ? [m.vote ? `TMDB ${m.vote}/10` : "", word(m.se.length, "season", "seasons"), word(totalEps(m), "episode", "episodes"),
      m.status === "Canceled" ? "cancelled" : m.y2 ? "ended" : "ongoing"].filter(Boolean).join(" · ")
   : [m.rt ? `RT ${m.rt}%` : "", m.vote ? `TMDB ${m.vote}/10` : "", m.runtime ? `${Math.floor(m.runtime / 60)}h${String(m.runtime % 60).padStart(2, "0")}` : ""].filter(Boolean).join(" · ");
-const trailer = m => m.yt ? "https://www.youtube.com/watch?v=" + m.yt : "https://www.youtube.com/results?search_query=" + encodeURIComponent(`${m.t} ${m.y}${isTV(m) ? " series" : ""} official trailer`);
+const trailer = m => m.yt ? "https://www.youtube.com/watch?v=" + m.yt : "https://www.youtube.com/results?search_query=" + encodeURIComponent(`${m.ten || m.t} ${m.y}${isTV(m) ? " series" : ""} official trailer`);
 // chosen genre chips combine: French + Action = French action films
 const inGenres = m => gsel.every(c => m.g.includes(c));
 function genreChips(counter) {
@@ -290,6 +298,11 @@ function renderSwipe() {
   bindGenres(); bindKind();
   if (!q.length) document.querySelectorAll(".acts button:not(.b-undo)").forEach(b => b.disabled = true);
   document.querySelector(".acts").onclick = e => { const b = e.target.closest("button"); if (b) act(b.dataset.a); };
+  // long titles or summaries: shorten the summary until the card fits its frame
+  for (const c of document.querySelectorAll(".card")) {
+    const p = c.querySelector("p"), g = c.querySelector(".gen");
+    for (const n of [2, 1]) { if (g.offsetTop >= 0) break; p.style.webkitLineClamp = n; }
+  }
   const top = document.querySelector(".card:not(.under)");
   if (top) bindDrag(top);
 }
@@ -298,7 +311,7 @@ function card(m, under) {
     ${m.poster ? `<img class="poster" src="${IMG(m.poster)}" alt="" draggable="false" ${under ? 'loading="lazy"' : ""}>` : ""}
     <div class="gen">${genreTags(m)}</div>
     <div class="stamp s">Seen</div><div class="stamp n">Not seen</div>
-    <h2>${esc(m.t)} <span class="y">${yearOf(m)}</span></h2><p>${esc(m.p)}</p>
+    <h2 class="${m.t.length > 34 ? "xlong" : m.t.length > 20 ? "long" : ""}">${esc(m.t)} <span class="y">${yearOf(m)}</span></h2><p>${esc(m.p)}</p>
     <div class="facts">${esc(scores(m))}</div>
     ${m.cast.length ? `<div class="cast">${esc(m.cast.slice(0, 3).join(", "))}</div>` : ""}
     <a class="trailer" href="${trailer(m)}" target="_blank" rel="noopener">▶ Trailer</a></div>`;
@@ -522,7 +535,7 @@ function renderLists() {
   let body;
   if (q) {
     // search finds movies and series alike
-    const hits = [...MOVIES, ...SERIES].filter(m => (m.t + " " + m.y + " " + m.cast.join(" ") + " " + m.dir.join(" ")).toLowerCase().includes(q)).slice(0, 60);
+    const hits = [...MOVIES, ...SERIES].filter(m => (m.t + " " + (m.ten || "") + " " + m.y + " " + m.cast.join(" ") + " " + m.dir.join(" ")).toLowerCase().includes(q)).slice(0, 60);
     body = `<p class="small" style="margin:0">${hits.length} found in the catalog</p>` + rows(hits);
   } else if (listSeg === "log") {
     body = S.log.length ? `<ul class="items">${S.log.map(l => {
@@ -605,7 +618,7 @@ function openSheet(id) {
     try { await B.unlog(b.dataset.unlog); await refresh(); openSheet(id); toast("Movie night removed"); } catch (err) { fail(err); }
   });
 }
-const niceDate = d => new Date(d + "T12:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+const niceDate = d => new Date(d + "T12:00").toLocaleDateString(LANG === "fr" ? "fr-FR" : undefined, { day: "numeric", month: "short", year: "numeric" });
 // closing any sheet redraws the screen; tapping the backdrop closes it
 $("sheet").addEventListener("close", () => { sheetNext = false; sheetId = null; render(); });
 
@@ -1010,6 +1023,11 @@ setInterval(() => { if (S && document.visibilityState === "visible" && !$("sheet
       fetch("data/series.json").then(r => r.json()).catch(() => ({ series: [] }))   // the app still works without series
     ]);
     G = cat.genres; MOVIES = cat.movies; SERIES = tv.series || [];
+    // in French: French titles and summaries where TMDB has them (the English title stays searchable)
+    if (LANG === "fr") {
+      for (const m of [...MOVIES, ...SERIES]) { m.ten = m.t; if (m.tf) m.t = m.tf; if (m.pf) m.p = m.pf; }
+      G = Object.fromEntries(Object.entries(G).map(([c, n]) => [c, GENRES_FR[c] || n]));
+    }
     BY = new Map([...MOVIES, ...SERIES].map(m => [m.id, m]));
   } catch (e) { $("view").innerHTML = `<p class="err">Couldn't load the movie list.</p>`; return; }
   await refresh();
