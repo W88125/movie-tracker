@@ -23,15 +23,18 @@ const ERR = {
   name_required: "Type a name.", name_taken: "That name is already taken. Add an initial, like “Alex B.”", not_allowed: "That isn't allowed.",
   not_joined: "You were signed out. Sign in again.", last_group: "You can't leave your only group.",
   too_many_groups: "You've started 10 groups already.",
+  bad_input: "Something in that didn't look right. Try again.", bad_kind: "Pick Bug, Idea or Other.",
   feedback_short: "Write a few words first.", feedback_limit: "That's 10 messages today, thank you! Send more tomorrow."
 };
 const msg = e => ERR[e?.message] || e?.message || String(e);
+const fail = (e, before = "") => toast(esc(before + msg(e)));   // toasts render HTML: escape error text
 
 let G = {}, MOVIES = [], BY = new Map();
 let S = null;                 // { me, people, groups, marks, log }
 let MK = new Map();           // "person|movie" -> mark
 // app shortcuts (long-press the icon) open ?view=tonight or ?view=swipe
 let view = [new URLSearchParams(location.search).get("view"), localStorage.getItem("mt.view")].find(v => ["tonight", "swipe", "lists", "me"].includes(v)) || "tonight";
+if (/[?&]view=/.test(location.search)) history.replaceState(null, "", location.pathname + location.search.replace(/([?&])view=[^&]*&?/, "$1").replace(/[?&]$/, "") + location.hash);
 let gsel = JSON.parse(localStorage.getItem("mt.genres") || "[]");
 let hist = [];                // swipe undo stack
 let watchers = null;          // people chosen on Tonight (null = me + my Home group)
@@ -68,10 +71,10 @@ function localMark(m, o) {
 async function save(m, o) {
   localMark(m, o);
   try { await B.mark(m, o); }
-  catch (e) { toast("Not saved: " + msg(e)); await refresh(); }
+  catch (e) { fail(e, "Not saved: "); await refresh(); }
 }
 async function refresh() {
-  try { S = await B.state(); } catch (e) { toast(msg(e)); return; }
+  try { S = await B.state(); } catch (e) { fail(e); return; }
   if (S) index();
   render();
   if (S && invite) { const c = invite; invite = null; inviteSheet(c); }
@@ -80,7 +83,7 @@ async function refresh() {
 // signed in and opened an invite link: offer to join that group too
 async function inviteSheet(code) {
   let info;
-  try { info = await B.names(code); } catch (e) { return toast(msg(e)); }
+  try { info = await B.names(code); } catch (e) { return fail(e); }
   if (info.people.some(p => p.id === S.me)) return toast(`You're already in ${esc(info.group)}`);
   $("sheetBody").innerHTML = `<button class="close" id="x" aria-label="Close">✕</button>
     <h2>Join ${esc(info.group)}?</h2>
@@ -92,7 +95,7 @@ async function inviteSheet(code) {
   $("x").onclick = $("no").onclick = () => d.close();
   $("ok").onclick = async () => {
     try { const r = await B.joinGroup(code); d.close(); toast(`Welcome to ${esc(r.name)}`); await refresh(); }
-    catch (e) { toast(msg(e)); }
+    catch (e) { fail(e); }
   };
 }
 
@@ -114,7 +117,7 @@ async function openCode(code, errEl) {
     const r = await B.names(code);
     Object.assign(signin, { code, group: r.group, people: r.people, step: "who" });
     sessionStorage.setItem("mt.code", code); render();
-  } catch (err) { if (errEl) errEl.textContent = msg(err); else { signin.step = "code"; render(); toast(msg(err)); } }
+  } catch (err) { if (errEl) errEl.textContent = msg(err); else { signin.step = "code"; render(); fail(err); } }
 }
 function renderSignIn() {
   const v = $("view");
@@ -205,7 +208,7 @@ function renderSwipe() {
       <button class="b-want" data-a="want" aria-pressed="${!!(q[0] && mark(S.me, q[0].id)?.w)}" ${q.length ? "" : "disabled"} aria-label="Add to my watchlist">♥ Want</button>
       <button class="b-yes" data-a="seen">Seen →</button>
     </div>
-    <p class="small" style="margin:0">Keys: → seen, ← not seen, ↓ skip, W want, Backspace undo.</p>`;
+    <p class="small keyhint" style="margin:0">Keys: → seen, ← not seen, ↓ skip, W want, Backspace undo.</p>`;
   bindGenres();
   if (!q.length) document.querySelectorAll(".acts button:not(.b-undo)").forEach(b => b.disabled = true);
   document.querySelector(".acts").onclick = e => { const b = e.target.closest("button"); if (b) act(b.dataset.a); };
@@ -420,7 +423,7 @@ function renderLists() {
     body = S.log.length ? `<ul class="items">${S.log.map(l => {
       const m = BY.get(l.m); if (!m) return "";
       return `<li><button data-id="${m.id}"><img class="thumb" src="${IMG(m.poster, "w92")}" alt="" loading="lazy">
-        <span><b>${esc(m.t)}</b><span class="small">${esc(new Date(l.d + "T12:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }))} · ${esc(l.people.map(p => p === S.me ? "Me" : person(p)?.name || "?").join(", "))}</span></span>
+        <span><b>${esc(m.t)}</b><span class="small">${esc(niceDate(l.d))} · ${esc(l.people.map(p => p === S.me ? "Me" : person(p)?.name || "?").join(", "))}</span></span>
         <span class="marks">${marksBadges(m)}</span></button></li>`;
     }).join("")}</ul>` : `<p class="small">No movie nights yet. Use “We watched it” on Tonight or on a movie.</p>`;
   } else {
@@ -464,7 +467,8 @@ function openSheet(id) {
     <button class="b-want" id="want" aria-pressed="${!!x.w}">♥ ${x.w ? "On my watchlist" : "Add to my watchlist"}</button>
     <label>Note<textarea id="note" maxlength="300" rows="2" placeholder="Optional">${esc(x.n || "")}</textarea></label>
     ${rest ? `<h3>Others</h3><ul style="margin:0;padding-left:18px">${rest}</ul>` : ""}
-    ${nights.length ? `<p class="small" style="margin:0">Watched together: ${nights.map(l => esc(l.d)).join(", ")}</p>` : ""}
+    ${nights.length ? `<div class="small">Movie nights: ${nights.map(l => `<span class="night">${esc(niceDate(l.d))} with ${esc(l.people.filter(p => p !== S.me).map(p => person(p)?.name || "?").join(", ") || "just me")}
+      ${l.people.includes(S.me) ? `<button class="linkbtn" data-unlog="${l.id}" aria-label="Remove this movie night">remove</button>` : ""}</span>`).join("")}</div>` : ""}
     <div class="row"><button class="primary" id="wt">We watched it</button>${x.s || x.r || x.w || x.n ? `<button class="ghost" id="clr">Clear my marks</button>` : ""}</div>`;
   const d = $("sheet");
   if (!d.open) d.showModal();
@@ -475,9 +479,15 @@ function openSheet(id) {
   $("note").onchange = () => save(id, { n: $("note").value });
   $("wt").onclick = () => watchedSheet(id, watchers || closeIds());
   $("clr") && ($("clr").onclick = () => { save(id, { clear: true }); openSheet(id); });
+  $("sheetBody").querySelectorAll("[data-unlog]").forEach(b => b.onclick = async () => {
+    if (!confirm("Remove this movie night? Everyone keeps their seen marks and ratings.")) return;
+    try { await B.unlog(b.dataset.unlog); await refresh(); openSheet(id); toast("Movie night removed"); } catch (err) { fail(err); }
+  });
 }
-d_close();
-function d_close() { $("sheet").addEventListener("close", () => render()); $("sheet").addEventListener("click", e => { if (e.target === $("sheet")) $("sheet").close(); }); }
+const niceDate = d => new Date(d + "T12:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+// closing any sheet redraws the screen; tapping the backdrop closes it
+$("sheet").addEventListener("close", () => render());
+$("sheet").addEventListener("click", e => { if (e.target === $("sheet")) $("sheet").close(); });
 
 function watchedSheet(id, defaultPeople) {
   const m = BY.get(id);
@@ -603,7 +613,7 @@ function renderMe() {
       await B.setProfile(JSON.parse(JSON.stringify(prefs)));
       await B.setPrefs(list($("avoid").value), +$("minrt").value, +$("minv").value);
       toast("Saved"); await refresh();
-    } catch (err) { toast(msg(err)); }
+    } catch (err) { fail(err); }
   };
   bindGroups();
   document.querySelectorAll("[data-imp]").forEach(b => b.onclick = async () => {
@@ -613,15 +623,15 @@ function renderMe() {
         const data = await (await fetch("data/import-swipes.json")).json();
         const n = await B.markMany(data[k].map(([m, s, r]) => ({ m, s, r: r ?? null })));
         toast(`Imported ${n} swipes`);
-      } catch (err) { return toast("Import failed: " + msg(err)); }
+      } catch (err) { return fail(err, "Import failed: "); }
     }
     localStorage.setItem("mt.imported." + S.me, k); await refresh();
   });
-  $("rn").onsubmit = async e => { e.preventDefault(); try { await B.rename($("name").value); toast("Renamed"); await refresh(); } catch (err) { toast(msg(err)); } };
+  $("rn").onsubmit = async e => { e.preventDefault(); try { await B.rename($("name").value); toast("Renamed"); await refresh(); } catch (err) { fail(err); } };
   $("cp").onsubmit = async e => {
     e.preventDefault();
     try { await B.changePin($("op").value, $("np").value); $("op").value = $("np").value = ""; toast("PIN changed. Other devices will ask for it."); }
-    catch (err) { toast(msg(err)); }
+    catch (err) { fail(err); }
   };
   $("out").onclick = async () => { await B.leave(); S = null; hist = []; watchers = null; render(); };
   $("inst") && ($("inst").onclick = doInstall);
@@ -664,17 +674,17 @@ function bindGroups() {
   document.querySelectorAll("[data-newlink]").forEach(b => b.onclick = async () => {
     const g = byId(b.dataset.newlink);
     if (!confirm(`Make a new invite link for ${g.name}? The old link${g.home ? " and the household code" : ""} will stop working for new sign-ins. People already in stay in.`)) return;
-    try { await B.newLink(g.id); await refresh(); toast("New link ready. Tap Invite link to share it."); } catch (err) { toast(msg(err)); }
+    try { await B.newLink(g.id); await refresh(); toast("New link ready. Tap Invite link to share it."); } catch (err) { fail(err); }
   });
   document.querySelectorAll("[data-rename]").forEach(b => b.onclick = async () => {
     const g = byId(b.dataset.rename);
     const n = prompt("Group name", g.name); if (!n?.trim()) return;
-    try { await B.renameGroup(g.id, n.trim()); await refresh(); } catch (err) { toast(msg(err)); }
+    try { await B.renameGroup(g.id, n.trim()); await refresh(); } catch (err) { fail(err); }
   });
   document.querySelectorAll("[data-leavegroup]").forEach(b => b.onclick = async () => {
     const g = byId(b.dataset.leavegroup);
     if (!confirm(`Leave ${g.name}? You'll stop seeing its members unless you share another group.`)) return;
-    try { await B.leaveGroup(g.id); await refresh(); toast(`You left ${esc(g.name)}`); } catch (err) { toast(msg(err)); }
+    try { await B.leaveGroup(g.id); await refresh(); toast(`You left ${esc(g.name)}`); } catch (err) { fail(err); }
   });
   document.querySelectorAll("[data-prof]").forEach(b => b.onclick = () => profileSheet(b.dataset.prof));
   $("ng").onsubmit = async e => {
@@ -683,7 +693,7 @@ function bindGroups() {
     try {
       const id = await B.newGroup(n); await refresh();
       const g = byId(id); if (g) shareInvite(g);
-    } catch (err) { toast(msg(err)); }
+    } catch (err) { fail(err); }
   };
 }
 function profileSheet(id) {
@@ -700,11 +710,11 @@ function profileSheet(id) {
   $("x").onclick = () => d.close();
   bindFavs($("sheetBody"));
   $("sheetBody").querySelectorAll("[data-mk]").forEach(b => b.onclick = async () => {
-    try { await B.makeAdmin(b.dataset.mk, id); d.close(); toast(`${esc(p.name)} is now an admin`); await refresh(); } catch (err) { toast(msg(err)); }
+    try { await B.makeAdmin(b.dataset.mk, id); d.close(); toast(`${esc(p.name)} is now an admin`); await refresh(); } catch (err) { fail(err); }
   });
   $("rp") && ($("rp").onclick = async () => {
     if (!confirm(`Reset ${p.name}'s PIN? They'll be signed out everywhere and choose a new one.`)) return;
-    try { await B.resetPin(p.id); toast("PIN reset"); } catch (err) { toast(msg(err)); }
+    try { await B.resetPin(p.id); toast("PIN reset"); } catch (err) { fail(err); }
   });
 }
 

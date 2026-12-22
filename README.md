@@ -4,15 +4,14 @@ Our movie tracker for two (or more): swipe through movies you've seen, keep a wa
 
 ## What it does
 
-- **Tonight.** Picks movies nobody watching has seen, ranked by score, how recent they are, your watchlists and the genres you rate highly, with the reasons shown. "We watched it" logs the movie night, marks it seen for everyone who watched and saves your rating.
-- **Filters.** Each person sets the actors they'd rather skip and minimum scores (Rotten Tomatoes 50% and TMDB 5/10, which is 2.5 stars, by default). On Tonight, the strictest filters of everyone watching apply.
+- **Tonight.** Picks movies nobody watching has seen, ranked by scores, watchlists, the genres you rate highly and everyone's taste profile, with the reasons shown. The strictest filters among the people watching apply (actors to skip, minimum Rotten Tomatoes and TMDB scores, longest runtime). "We watched it" logs the movie night, marks it seen for everyone who watched and saves your rating; a mistaken one can be removed from the movie's page.
 - **Swipe.** Right for seen, left for not seen, skip, ♥ want, undo. Filter by genre.
 - **Lists.** Watchlist, nobody has seen, what each person has seen, seen by all, ratings and past movie nights. Search the catalog by title, actor or director. Tap a movie for its details, trailer, your rating and a note.
+- **Taste profile (Me).** An emoji, a line about you, genres you love or usually skip, favourite actors and directors, recent films or classics, the longest movie you'll sit through, actors to skip and minimum scores (Rotten Tomatoes 50% and TMDB 5/10 by default). Your profile shows what you've seen, your average rating, top genres and all-time favourites; tap someone in a group to see theirs.
+- **Groups and invite links.** The household is the Home group, opened with the household code. Anyone can start more groups (colleagues, friends) under **Me → Groups** and share an invite link; whoever opens it picks "I'm new", a name and a PIN. You only see people you share a group with, and people in your other groups never see each other. Tonight picks for you and your Home group by default; tap others in for a movie night together. Group admins (★) can make a new link, which stops the old one working.
+- **Account.** Rename, change your PIN (other devices then ask for it), reset a forgotten PIN for someone in your groups.
 - **Install as an app.** After sign-in a banner (and a button under **Me → Account**) offers to install it. On Android and in Chrome / Edge that opens the system install prompt; on iPhone and iPad it shows the Share → Add to Home Screen steps. Installed, it opens full screen with its own icon, works offline, and long-pressing the icon offers Tonight and Swipe shortcuts.
 - **Feedback.** The 💬 button (top right), the link at the bottom and **Me → Feedback** send a bug report or an idea, even before signing in. Reports land in the private `mt_feedback` table, with the screen, device and recent errors unless the sender unticks that. Review them with `supabase/feedback-review.sql`; setting a status (planned, done, not planned) and a reply shows up for the sender. At most 10 a day per device.
-- **Groups and invite links.** The household is the Home group, opened with the household code. Anyone can start more groups (colleagues, friends) under **Me → Groups** and share an invite link; whoever opens it picks "I'm new", a name and a PIN. You only see people you share a group with, and people in your other groups never see each other. Tonight picks for you and your Home group by default; tap others in for a movie night together. Group admins (★) can make a new link, which stops the old one working.
-- **Taste profile.** An emoji, a line about you, genres you love or usually skip, favourite actors and directors, recent films or classics, the longest movie you'll sit through, actors to skip and minimum scores. Tonight boosts what the people watching love and shows why. Your profile also shows what you've seen, your average rating, top genres and all-time favourites; tap someone in a group to see theirs.
-- **Account.** Rename, change your PIN (other devices then ask for it), reset a forgotten PIN for someone in your groups.
 - **Catalog.** About 400 films, from classics to 2026 releases, with posters, trailers, cast and scores from TMDB.
 
 ## Try it on your computer
@@ -40,7 +39,7 @@ Pick a household code that is hard to guess, such as three unrelated words: the 
 
 ### 2. Publish (GitHub Pages)
 
-In the repository, go to **Settings → Pages → Deploy from a branch → main / (root)**. Open the link on each phone, sign in, and add it to the home screen.
+In the repository, go to **Settings → Pages → Deploy from a branch → main / (root)**. Open the link on each phone, sign in, and tap **Install** on the banner.
 
 ### 3. First sign-in
 
@@ -54,11 +53,11 @@ Each person picks **I'm new**, types their name and chooses a PIN. Under **Me**,
 
 ## Files
 
-- `index.html`, `style.css`, `config.js`: the page. `js/app.js`: screens and actions. `js/backend.js`: Supabase plus the demo.
+- `index.html`, `style.css`, `config.js`: the page. `js/app.js`: screens and actions. `js/backend.js`: Supabase plus the demo. `js/install.js`: the install banner and instructions.
 - `data/movies.json`: the catalog the app loads. `data/source-list.json`: the hand-made list it is built from. `data/import-swipes.json`: the one-time import from the old swipe page.
-- `supabase/schema.sql`: tables and the functions that check who is asking.
+- `supabase/schema.sql`: tables and the functions that check who is asking. `supabase/feedback-review.sql`: queries to read and answer feedback.
 - `scripts/build-catalog.js`: builds the catalog from TMDB. `scripts/make-icons.js`: draws the app icons.
-- `sw.js`, `manifest.webmanifest`, `icons/`: install as an app and open without a connection.
+- `sw.js`, `manifest.webmanifest`, `icons/`: install as an app and open without a connection. `dev-server.js`: the local server for trying it.
 
 Free Supabase projects pause after a week without visits; visits to either app keep it awake. If the app can't load your marks, open the Supabase dashboard and click **Restore**.
 
