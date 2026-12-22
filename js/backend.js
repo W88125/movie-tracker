@@ -50,7 +50,14 @@ function remote(C) {
     newLink: group => rpc("mt_new_link", { p_group: group }),
     renameGroup: (group, name) => rpc("mt_rename_group", { p_group: group, p_name: name }),
     makeAdmin: (group, person) => rpc("mt_make_admin", { p_group: group, p_person: person }),
-    async leaveGroup(group) { checked(await rpc("mt_leave_group", { p_group: group })); }
+    async leaveGroup(group) { checked(await rpc("mt_leave_group", { p_group: group })); },
+    // works before signing in too: makes the anonymous device session if needed
+    async sendFeedback(kind, body, context) {
+      const { data } = await sb.auth.getSession();
+      if (!data.session) { const { error } = await sb.auth.signInAnonymously(); if (error) throw new Error(error.message); }
+      return checked(await rpc("mt_send_feedback", { p_kind: kind, p_body: body, p_context: context })).id;
+    },
+    myFeedback: () => rpc("mt_my_feedback")
   };
 }
 
@@ -172,6 +179,13 @@ function demo() {
       if (!g.members.length && !g.home) db.groups = db.groups.filter(x => x !== g);
       else if (g.members.length && !g.members.some(m => m.admin)) g.members[0].admin = true;
       save();
-    }
+    },
+    async sendFeedback(kind, body, context) {
+      if ((body || "").trim().length < 3) throw new Error("feedback_short");
+      db.feedback = db.feedback || [];
+      const f = { id: uid(), kind, body: body.trim(), context, person: db.me || null, status: "new", reply: null, at: new Date().toISOString() };
+      db.feedback.unshift(f); save(); return wait(f.id);
+    },
+    async myFeedback() { return wait((db.feedback || []).filter(f => f.person && f.person === meId())); }
   };
 }

@@ -1,6 +1,14 @@
 import { makeBackend } from "./backend.js";
 import * as Inst from "./install.js";
 
+// shown in feedback so we know which version a report is about
+const APP_VERSION = "2026-12-22";
+// the last few errors, attached to bug reports (only if the person leaves "include details" on)
+const recentErrors = [];
+const keepError = m => { recentErrors.push(String(m).slice(0, 200)); if (recentErrors.length > 5) recentErrors.shift(); };
+addEventListener("error", e => keepError(e.message + (e.filename ? " @" + e.filename.split("/").pop() + ":" + e.lineno : "")));
+addEventListener("unhandledrejection", e => keepError("promise: " + (e.reason?.message || e.reason)));
+
 const C = window.MT_CONFIG || {};
 let B;
 try { B = makeBackend(C); } catch (e) { document.getElementById("view").innerHTML = `<p class="err">${e.message}</p>`; throw e; }
@@ -14,7 +22,8 @@ const ERR = {
   bad_pin: "Wrong PIN.", pin_locked: "Too many wrong PINs. Wait 15 minutes.", pin_format: "The PIN is 4 digits.",
   name_required: "Type a name.", name_taken: "That name is already taken. Add an initial, like “Alex B.”", not_allowed: "That isn't allowed.",
   not_joined: "You were signed out. Sign in again.", last_group: "You can't leave your only group.",
-  too_many_groups: "You've started 10 groups already."
+  too_many_groups: "You've started 10 groups already.",
+  feedback_short: "Write a few words first.", feedback_limit: "That's 10 messages today, thank you! Send more tomorrow."
 };
 const msg = e => ERR[e?.message] || e?.message || String(e);
 
@@ -572,7 +581,10 @@ function renderMe() {
       <form id="cp" class="row"><input id="op" class="pin" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="Old" aria-label="Current PIN" required>
         <input id="np" class="pin" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="New" aria-label="New PIN" required><button>Change PIN</button></form>
       ${Inst.canOffer() ? `<button class="primary" id="inst">📲 Install the app on this device</button>` : Inst.installed() ? `<p class="small" style="margin:0">✓ Running as an installed app.</p>` : ""}
-      <button class="ghost" id="out">Sign out on this device</button></div>`;
+      <button class="ghost" id="out">Sign out on this device</button></div>
+    <div class="panel"><h3>Feedback</h3>
+      <p class="small" style="margin:0">Something broken, or an idea? Tell us, and see what happened to what you sent.</p>
+      <div class="row"><button data-fb="bug">🐞 Report a bug</button><button data-fb="idea">💡 Suggest an idea</button></div></div>`;
 
   bindFavs($("view"));
   let emoji = pr.emoji || null, era = pr.era || "recent";
@@ -613,6 +625,7 @@ function renderMe() {
   };
   $("out").onclick = async () => { await B.leave(); S = null; hist = []; watchers = null; render(); };
   $("inst") && ($("inst").onclick = doInstall);
+  document.querySelectorAll("[data-fb]").forEach(b => b.onclick = () => feedbackSheet(b.dataset.fb));
 }
 
 /* ---------- groups and invites ---------- */
@@ -694,6 +707,62 @@ function profileSheet(id) {
     try { await B.resetPin(p.id); toast("PIN reset"); } catch (err) { toast(msg(err)); }
   });
 }
+
+/* ------------------------------ feedback ------------------------------ */
+const KINDS = [["bug", "🐞 Bug"], ["idea", "💡 Idea"], ["other", "💬 Other"]];
+const HINTS = {
+  bug: "What happened, and what did you expect? e.g. “Tapping Seen on Swipe didn't move to the next movie.”",
+  idea: "What would make it better? e.g. “Show which streaming service has the movie.”",
+  other: "Anything else: a movie missing from the list, a question, a thank-you…"
+};
+const STATUS = { new: "Received", planned: "Planned", done: "Done ✓", wontfix: "Not planned" };
+function deviceInfo() {
+  const ua = navigator.userAgent;
+  const os = /iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1) ? "iOS " + ((ua.match(/OS (\d+)[._]/) || [])[1] || "")
+    : /android/i.test(ua) ? "Android " + ((ua.match(/Android (\d+)/) || [])[1] || "") : /windows/i.test(ua) ? "Windows" : /mac/i.test(ua) ? "macOS" : /linux/i.test(ua) ? "Linux" : "other";
+  const br = /edg\//i.test(ua) ? "Edge" : /crios|chrome/i.test(ua) ? "Chrome" : /fxios|firefox/i.test(ua) ? "Firefox" : /safari/i.test(ua) ? "Safari" : "other";
+  return `${os.trim()} · ${br}${Inst.installed() ? " · installed app" : ""}`;
+}
+async function feedbackSheet(kind = "bug") {
+  const mine = S ? await B.myFeedback().catch(() => []) : [];
+  $("sheetBody").innerHTML = `<button class="close" id="x" aria-label="Close">✕</button>
+    <h2>Send feedback</h2>
+    <p class="small" style="margin:0">Found a bug or have an idea? It goes straight to the people who build Movie night. We read everything.</p>
+    <div class="seg" id="fk">${KINDS.map(([k, n]) => `<button type="button" data-k="${k}" aria-pressed="${k === kind}">${n}</button>`).join("")}</div>
+    <textarea id="fb" rows="5" maxlength="2000" placeholder="${esc(HINTS[kind])}" aria-label="Your feedback"></textarea>
+    <label class="check"><input type="checkbox" id="fctx" checked> Include screen and device details (${esc(deviceInfo())}). Helps fix bugs.</label>
+    <p class="err" id="fe"></p>
+    <button class="primary" id="fsend">Send</button>
+    ${mine.length ? `<h3>What you sent</h3><ul class="fblist">${mine.map(f => `<li>
+      <div class="row" style="justify-content:space-between"><span>${KINDS.find(k => k[0] === f.kind)?.[1] || ""}</span>
+        <span class="tag st-${f.status}">${STATUS[f.status] || f.status}</span></div>
+      <div>${esc(f.body)}</div>
+      ${f.reply ? `<div class="reply">↳ ${esc(f.reply)}</div>` : ""}
+      <div class="small">${new Date(f.at).toLocaleDateString()}</div></li>`).join("")}</ul>` : ""}`;
+  const d = $("sheet"); if (!d.open) d.showModal();
+  $("x").onclick = () => d.close();
+  $("fk").onclick = e => {
+    const b = e.target.closest("button"); if (!b) return; kind = b.dataset.k;
+    $("fk").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x.dataset.k === kind));
+    $("fb").placeholder = HINTS[kind];
+  };
+  $("fb").focus();
+  $("fsend").onclick = async () => {
+    const body = $("fb").value.trim();
+    if (body.length < 3) { $("fe").textContent = msg({ message: "feedback_short" }); return; }
+    const ctx = $("fctx").checked ? {
+      view: S ? view : "sign-in", version: APP_VERSION, device: deviceInfo(), screen: `${innerWidth}x${innerHeight}`,
+      lang: navigator.language, errors: recentErrors.slice(), demo: B.kind === "demo" || undefined
+    } : { version: APP_VERSION };
+    $("fsend").disabled = true; $("fe").textContent = "";
+    try {
+      await B.sendFeedback(kind, body, JSON.parse(JSON.stringify(ctx)));
+      d.close(); toast(kind === "bug" ? "Thanks! Bug report sent." : "Thanks! Sent.");
+    } catch (err) { $("fe").textContent = msg(err); $("fsend").disabled = false; }
+  };
+}
+$("fbBtn").onclick = () => feedbackSheet();
+$("fbLink").onclick = e => { e.preventDefault(); feedbackSheet(); };
 
 /* ------------------------------ install ------------------------------ */
 function installBar() {

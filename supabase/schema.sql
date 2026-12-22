@@ -1,4 +1,4 @@
--- Movie tracker database (version 2: groups with invite links, taste profiles)
+-- Movie tracker database (version 3: groups with invite links, taste profiles, feedback)
 -- Lives in the same Supabase project as the family wishlist: every table and
 -- function here starts with mt_ and never touches the wishlist's wl_ ones.
 -- Run in Supabase (safe to run again, it keeps your data):
@@ -98,6 +98,22 @@ create table if not exists public.mt_members (
 );
 create index if not exists mt_members_person on public.mt_members (person_id);
 
+-- bug reports and ideas sent from the app (version 3). Only readable here, in the
+-- Supabase dashboard: see supabase/feedback-review.sql. People see their own, with status and reply.
+create table if not exists public.mt_feedback (
+  id         uuid primary key default gen_random_uuid(),
+  kind       text not null check (kind in ('bug', 'idea', 'other')),
+  body       text not null check (char_length(btrim(body)) between 3 and 2000),
+  context    jsonb not null default '{}',                -- screen, app version, device, recent errors
+  person_id  uuid references public.mt_people(id) on delete set null,   -- null when sent before signing in
+  user_id    uuid,                                      -- the device session, for the daily limit
+  status     text not null default 'new' check (status in ('new', 'planned', 'done', 'wontfix')),
+  reply      text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists mt_feedback_new on public.mt_feedback (status, created_at desc);
+
 alter table public.mt_config   enable row level security;
 alter table public.mt_people   enable row level security;
 alter table public.mt_sessions enable row level security;
@@ -106,8 +122,9 @@ alter table public.mt_marks    enable row level security;
 alter table public.mt_log      enable row level security;
 alter table public.mt_groups   enable row level security;
 alter table public.mt_members  enable row level security;
+alter table public.mt_feedback enable row level security;
 revoke all on public.mt_config, public.mt_people, public.mt_sessions, public.mt_tries,
-              public.mt_marks, public.mt_log, public.mt_groups, public.mt_members from anon, authenticated;
+              public.mt_marks, public.mt_log, public.mt_groups, public.mt_members, public.mt_feedback from anon, authenticated;
 
 
 -- ---------- helpers (not callable from the app) ----------
@@ -490,6 +507,36 @@ begin
 end $$;
 
 
+-- ---------- feedback ----------
+-- works signed in or not (a "can't sign in" report matters too); 10 a day per device
+create or replace function public.mt_send_feedback(p_kind text, p_body text, p_context jsonb default '{}')
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare me uuid; b text := btrim(coalesce(p_body, '')); c jsonb := coalesce(p_context, '{}'); fid uuid;
+begin
+  if auth.uid() is null then raise exception 'not_allowed'; end if;
+  select s.person_id into me from mt_sessions s where s.user_id = auth.uid();
+  if p_kind not in ('bug', 'idea', 'other') then return jsonb_build_object('error', 'bad_kind'); end if;
+  if char_length(b) < 3 then return jsonb_build_object('error', 'feedback_short'); end if;
+  if (select count(*) from mt_feedback f where f.user_id = auth.uid() and f.created_at > now() - interval '1 day') >= 10 then
+    return jsonb_build_object('error', 'feedback_limit');
+  end if;
+  if jsonb_typeof(c) <> 'object' or length(c::text) > 4000 then c := '{}'; end if;
+  insert into mt_feedback (kind, body, context, person_id, user_id)
+  values (p_kind, left(b, 2000), c, me, auth.uid()) returning id into fid;
+  return jsonb_build_object('id', fid);
+end $$;
+
+-- what I sent, with its status and any reply
+create or replace function public.mt_my_feedback()
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare me uuid := mt_viewer();
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('id', f.id, 'kind', f.kind, 'body', f.body, 'status', f.status,
+      'reply', f.reply, 'at', f.created_at) order by f.created_at desc)
+    from (select * from mt_feedback f where f.person_id = me order by f.created_at desc limit 30) f), '[]');
+end $$;
+
+
 -- ---------- who may call what ----------
 do $$
 declare f text;
@@ -499,7 +546,7 @@ begin
     'mt_join_group(text)', 'mt_new_group(text)', 'mt_new_link(uuid)', 'mt_rename_group(uuid, text)', 'mt_make_admin(uuid, uuid)',
     'mt_leave_group(uuid)', 'mt_state()', 'mt_mark(text, text, int, boolean, text, boolean, boolean)', 'mt_mark_many(jsonb)',
     'mt_set_prefs(text[], int, numeric)', 'mt_set_profile(jsonb)', 'mt_rename(text)', 'mt_watched(text, uuid[], date, int)',
-    'mt_unlog(uuid)'] loop
+    'mt_unlog(uuid)', 'mt_send_feedback(text, text, jsonb)', 'mt_my_feedback()'] loop
     execute 'revoke execute on function public.' || f || ' from public, anon';
     execute 'grant execute on function public.' || f || ' to authenticated';
   end loop;

@@ -23,7 +23,7 @@
 <main>
   <header>
     <h1>Movie night</h1>
-    <span id="who" class="small"></span>
+    <span class="row" style="gap:8px"><span id="who" class="small"></span><button id="fbBtn" class="iconbtn" aria-label="Send feedback" title="Bug or idea? Send feedback">💬</button></span>
   </header>
   <div id="installBar" class="installbar" role="region" aria-label="Install the app" hidden></div>
   <nav id="tabs" class="tabs" aria-label="Sections" hidden>
@@ -37,6 +37,7 @@
     Posters, trailers and scores from <a href="https://www.themoviedb.org/" target="_blank" rel="noopener">TMDB</a>.
     This product uses the TMDB API but is not endorsed or certified by TMDB.
     <span id="mode"></span>
+    <a href="#" id="fbLink">Report a bug or suggest an idea</a>
   </footer>
 </main>
 <dialog id="sheet"><div id="sheetBody"></div></dialog>

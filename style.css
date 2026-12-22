@@ -129,3 +129,14 @@ dialog::backdrop{background:#000a}
 .steps li{display:flex;gap:12px;align-items:flex-start}
 .stepn{flex:none;width:30px;height:30px;border-radius:50%;background:var(--seen);color:#2a1a00;font-weight:700;display:grid;place-items:center}
 .key{display:inline-grid;place-items:center;min-width:28px;height:28px;padding:0 6px;border-radius:8px;background:var(--bg3);border:1px solid #fff3;font-weight:700;vertical-align:middle}
+
+/* feedback */
+.iconbtn{min-height:36px;width:36px;padding:0;font-size:17px;background:var(--bg3);border-radius:50%}
+#fb{width:100%;font:inherit}
+label.check{display:flex;flex-direction:row;gap:8px;align-items:flex-start;font-size:14px;color:var(--mute)}
+label.check input{margin-top:2px;width:18px;height:18px;min-height:0;flex:none;padding:0}
+.fblist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.fblist li{background:#ffffff0b;border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:4px;white-space:pre-wrap}
+.fblist .reply{color:var(--seen)}
+.tag.st-planned{background:#3b82f633}.tag.st-done{background:#22c55e33}.tag.st-wontfix{background:#ffffff14}
+#fbLink{color:inherit;display:block;margin-top:6px}
