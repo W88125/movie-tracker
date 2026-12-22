@@ -12,7 +12,7 @@ Our movie tracker for two (or more): swipe through movies you've seen, keep a wa
 - **Account.** Rename, change your PIN (other devices then ask for it), reset a forgotten PIN for someone in your groups.
 - **Install as an app.** After sign-in a banner (and a button under **Me → Account**) offers to install it. On Android and in Chrome / Edge that opens the system install prompt; on iPhone and iPad it shows the Share → Add to Home Screen steps. Installed, it opens full screen with its own icon, works offline, and long-pressing the icon offers Tonight and Swipe shortcuts.
 - **Feedback.** The 💬 button (top right), the link at the bottom and **Me → Feedback** send a bug report or an idea, even before signing in. Reports land in the private `mt_feedback` table, with the screen, device and recent errors unless the sender unticks that. Review them with `supabase/feedback-review.sql`; setting a status (planned, done, not planned) and a reply shows up for the sender. At most 10 a day per device.
-- **Catalog.** About 550 films, from classics to 2026 releases, with posters, trailers, cast and scores from TMDB. About 150 are French films (French titles, "French" chip first in the genre row).
+- **Catalog.** About 550 films, from classics to 2026 releases, with posters, trailers, cast and scores from TMDB. About 150 are French films (French titles, "French" chip first in the genre row). Genre chips combine: French + Action shows French action films.
 
 ## Try it on your computer
 

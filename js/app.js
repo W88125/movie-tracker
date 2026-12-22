@@ -168,7 +168,8 @@ function renderSignIn() {
 const genreTags = m => [...m.g].map(c => `<span class="tag">${esc(G[c])}</span>`).join("");
 const scores = m => [m.rt ? `RT ${m.rt}%` : "", m.vote ? `TMDB ${m.vote}/10` : "", m.runtime ? `${Math.floor(m.runtime / 60)}h${String(m.runtime % 60).padStart(2, "0")}` : ""].filter(Boolean).join(" · ");
 const trailer = m => m.yt ? "https://www.youtube.com/watch?v=" + m.yt : "https://www.youtube.com/results?search_query=" + encodeURIComponent(`${m.t} ${m.y} official trailer`);
-const inGenres = m => !gsel.length || [...m.g].some(c => gsel.includes(c));
+// chosen genre chips combine: French + Action = French action films
+const inGenres = m => gsel.every(c => m.g.includes(c));
 function genreChips(counter) {
   return `<div class="scroll" id="genres" aria-label="Filter by genre"><button data-g="" aria-pressed="${!gsel.length}">All genres</button>${
     Object.entries(G).map(([c, n]) => `<button data-g="${c}" aria-pressed="${gsel.includes(c)}">${esc(n)}${counter ? ` <span class="small">${counter(c)}</span>` : ""}</button>`).join("")}</div>`;
@@ -195,7 +196,7 @@ function marksBadges(m) {
 const queue = () => MOVIES.filter(m => inGenres(m) && !status(S.me, m.id));
 function renderSwipe() {
   const pool = MOVIES.filter(inGenres), q = queue(), done = pool.length - q.length;
-  const left = c => MOVIES.filter(m => m.g.includes(c) && !status(S.me, m.id)).length;
+  const left = c => MOVIES.filter(m => m.g.includes(c) && inGenres(m) && !status(S.me, m.id)).length;
   $("view").innerHTML = `${genreChips(left)}
     <div class="row" style="justify-content:space-between"><span class="small">${done} of ${pool.length} sorted</span><span class="small">Swipe right: seen. Left: not seen.</span></div>
     <div class="meter"><div style="width:${pool.length ? done / pool.length * 100 : 0}%"></div></div>
@@ -249,7 +250,7 @@ function undo() {
   renderSwipe();
 }
 function offerRating(m) {
-  toast(`Seen ${m.t}. <button data-rate="${m.id}">Rate it</button>`, true);
+  toast(`<span class="tmsg">Seen <b>${esc(m.t)}</b></span><button data-rate="${m.id}">Rate it</button>`, true);
 }
 function bindDrag(el) {
   let x0 = null, dx = 0;
@@ -446,6 +447,7 @@ function rows(list) {
 }
 
 /* ---------- movie sheet ---------- */
+let sheetNext = false;   // opened from "Rate it" while swiping: the bottom button says Next
 function openSheet(id) {
   const m = BY.get(id); if (!m) return;
   const x = mark(S.me, id) || {};
@@ -469,11 +471,12 @@ function openSheet(id) {
     ${rest ? `<h3>Others</h3><ul style="margin:0;padding-left:18px">${rest}</ul>` : ""}
     ${nights.length ? `<div class="small">Movie nights: ${nights.map(l => `<span class="night">${esc(niceDate(l.d))} with ${esc(l.people.filter(p => p !== S.me).map(p => person(p)?.name || "?").join(", ") || "just me")}
       ${l.people.includes(S.me) ? `<button class="linkbtn" data-unlog="${l.id}" aria-label="Remove this movie night">remove</button>` : ""}</span>`).join("")}</div>` : ""}
-    <p class="small" style="margin:0">Your marks save as you tap.</p>
-    ${others().length || x.s || x.r || x.w || x.n ? `<div class="row">${others().length ? `<button class="ghost" id="wt">📅 Log a movie night</button>` : ""}${x.s || x.r || x.w || x.n ? `<button class="ghost" id="clr">Clear my marks</button>` : ""}</div>` : ""}`;
+    ${others().length || x.s || x.r || x.w || x.n ? `<div class="row">${others().length ? `<button class="ghost" id="wt">📅 Log a movie night</button>` : ""}${x.s || x.r || x.w || x.n ? `<button class="ghost" id="clr">Clear my marks</button>` : ""}</div>` : ""}
+    <div class="sheetFoot"><span class="small">Your marks save as you tap.</span><button class="primary" id="done">${sheetNext ? "Next movie →" : "Done"}</button></div>`;
   const d = $("sheet");
   if (!d.open) d.showModal();
   $("x").onclick = () => d.close();
+  $("done").onclick = () => d.close();
   $("st").onclick = e => { const b = e.target.closest("button"); if (!b) return; const s = x.s === b.dataset.s ? null : b.dataset.s; save(id, { s, keep: false, r: x.r ?? null, ...(s === "seen" ? { w: false } : {}) }); openSheet(id); };
   $("rate").onclick = e => { const b = e.target.closest("button"); if (!b) return; const r = +b.dataset.r === x.r ? null : +b.dataset.r; save(id, { r, s: x.s ?? (r ? "seen" : null), keep: false }); openSheet(id); };
   $("want").onclick = () => { save(id, { w: !x.w }); openSheet(id); };
@@ -487,7 +490,7 @@ function openSheet(id) {
 }
 const niceDate = d => new Date(d + "T12:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 // closing any sheet redraws the screen; tapping the backdrop closes it
-$("sheet").addEventListener("close", () => render());
+$("sheet").addEventListener("close", () => { sheetNext = false; render(); });
 $("sheet").addEventListener("click", e => { if (e.target === $("sheet")) $("sheet").close(); });
 
 function watchedSheet(id, defaultPeople) {
@@ -803,12 +806,12 @@ Inst.watch(state => {
 /* ------------------------------ toast ------------------------------ */
 let tt;
 function toast(html, actions) {
-  const t = $("toast"); t.innerHTML = html; t.hidden = false;
+  const t = $("toast"); t.innerHTML = html; t.hidden = false; t.classList.toggle("act", !!actions);
   clearTimeout(tt); tt = setTimeout(() => t.hidden = true, actions ? 6000 : 2600);
 }
 $("toast").onclick = e => {
   const b = e.target.closest("button[data-rate]"); if (!b) return;
-  $("toast").hidden = true; openSheet(b.dataset.rate);
+  $("toast").hidden = true; sheetNext = true; openSheet(b.dataset.rate);
 };
 
 /* ------------------------------ wiring ------------------------------ */
