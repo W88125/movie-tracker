@@ -67,7 +67,7 @@ async function details(id) {
         const tid = m.tmdb || await findId(m.t, m.y);
         const d = tid ? await details(tid) : {};
         out[i] = { id, t: m.t, y: m.y, g: m.g + (d.lang === "fr" && !m.g.includes("Z") ? "Z" : ""), p: m.p, rt: m.rt || null, tmdb: d.tmdb || null, date: d.date || null, poster: d.poster || null,
-          yt: d.yt || null, vote: d.vote ?? null, runtime: d.runtime || null, cast: d.cast || [], dir: d.director || [] };
+          yt: d.yt || null, vote: d.vote ?? null, votes: d.votes ?? null, runtime: d.runtime || null, cast: d.cast || [], dir: d.director || [] };
         if (!tid) console.log("NOT FOUND:", m.t, m.y);
       } catch (e) { console.log("ERROR:", m.t, e.message); if (/401/.test(e.message)) process.exit(1); out[i] = { id, t: m.t, y: m.y, g: m.g, p: m.p, rt: m.rt || null, cast: [], dir: [] }; }
     }

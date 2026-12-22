@@ -46,6 +46,9 @@ const D = {
   "Keys: → seen, ← not seen, ↓ not sure, ↑ not interested, W want, Backspace undo.": "Touches : → vu, ← pas vu, ↓ pas sûr, ↑ pas intéressé, W envie, Retour arrière annuler.",
   "▶ Trailer": "▶ Bande-annonce", "Rate it": "Noter", "Rate and track episodes": "Noter et suivre les épisodes",
   "Added to your watchlist": "Ajouté à vos envies", "Removed from your watchlist": "Retiré de vos envies",
+  "Order": "Ordre", "Popular": "Populaires", "Top rated": "Mieux notés", "Newest": "Récents", "Oldest": "Anciens", "★ Any": "★ Toutes", "👥 Any": "👥 Tous",
+  "Minimum TMDB rating": "Note TMDB minimum", "Order and filters": "Ordre et filtres",
+  "Ratings and vote counts come from TMDB. Fewer votes means a less-known film.": "Notes et nombres de votes viennent de TMDB. Moins de votes, c'est un film moins connu.", "Minimum number of TMDB votes": "Nombre minimum de votes TMDB",
   // tonight
   "What should we watch?": "On regarde quoi ?", "Watching:": "Devant l'écran :", "More ideas": "Plus d'idées", "Shuffle": "Mélanger",
   "📺 Track episodes": "📺 Suivre les épisodes", "We watched it": "On l'a vu", "I've seen it": "Je l'ai vu", "Not tonight": "Pas ce soir",
@@ -119,7 +122,9 @@ const D = {
 
 const P = [
   [/^(\d+) of (\d+) sorted$/, "$1 sur $2 triés"],
-  [/^(TMDB [\d.]+\/10 · )?(\d+) seasons? · (\d+) episodes? · (ended|ongoing|cancelled)$/, (m, v, s, e, st) =>
+  [/^(\d+) of (\d+) sorted$/, "$1 sur $2 triés"],
+  [/^⇅ (Popular|Top rated|Newest|Oldest)(.*)$/, (m, k, rest) => "⇅ " + { Popular: "Populaires", "Top rated": "Mieux notés", Newest: "Récents", Oldest: "Anciens" }[k] + rest],
+  [/^(TMDB [\d.]+\/10(?: \([\d.]+k?\))? · )?(\d+) seasons? · (\d+) episodes? · (ended|ongoing|cancelled)$/, (m, v, s, e, st) =>
     `${v || ""}${s} saison${s > 1 ? "s" : ""} · ${e} épisode${e > 1 ? "s" : ""} · ${{ ended: "terminée", ongoing: "en cours", cancelled: "annulée" }[st]}`],
   [/^Next: (S\d+ E\d+) · (\d+)\/(\d+) watched$/, "Suivant : $1 · $2/$3 vus"],
   [/^(\d+) more under Lists → Series → Watching\.$/, "$1 de plus dans Listes → Séries → En cours."],

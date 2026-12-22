@@ -2,6 +2,9 @@
 //   node scripts/add-french.js 50 && node scripts/build-catalog.js
 // Or every feature film by one director (any language):
 //   node scripts/add-french.js director "Quentin Dupieux" && node scripts/build-catalog.js
+// Or the best films in every language (from 2000, TMDB 7+ with 1,000+ votes; animation only
+// at 7.5+ with 2,000+ votes):
+//   node scripts/add-french.js world && node scripts/build-catalog.js
 // Needs the TMDB API key in .tmdb-key (never committed). Re-running only adds films not already listed.
 // Rules: released 2000 or later, at least 150 TMDB votes, TMDB 6.3+ (above 3/5), no
 // documentaries or TV films. Titles are kept in French; the one-line summary is in English.
@@ -11,7 +14,8 @@ const KEY = fs.readFileSync(path.join(root, ".tmdb-key"), "ascii").trim();
 const file = path.join(root, "data/source-list.json");
 const src = JSON.parse(fs.readFileSync(file, "utf8"));
 const DIRECTOR = process.argv[2] === "director" ? process.argv[3] : null;
-const WANT = DIRECTOR ? Infinity : +(process.argv[2] || 150);
+const WORLD = process.argv[2] === "world";
+const WANT = DIRECTOR || WORLD ? Infinity : +(process.argv[2] || 150);
 // TMDB ids never to add: Dupieux's short "Wrong Cops: Chapter 1" and 40-minute "Nonfilm".
 // Gore and explicit films are welcome.
 const SKIP = new Set([79956, 113216]);
@@ -70,7 +74,21 @@ const firstSentence = s => {
       if (runtime >= 60) take(r); else console.log("short, skipped:", r.title, runtime + " min");
     }
   }
-  for (let page = 1; !DIRECTOR && add.length < WANT && page <= 20; page++) {
+  if (WORLD) {
+    const today = new Date().toISOString().slice(0, 10);
+    for (let page = 1; page <= 100; page++) {
+      const d = await api("/discover/movie", {
+        language: "en-US", sort_by: "vote_count.desc", "primary_release_date.gte": "2000-01-01", "primary_release_date.lte": today,
+        "vote_count.gte": 1000, "vote_average.gte": 7, without_genres: "99,10770", include_adult: "false", page
+      });
+      for (const r of d.results) {
+        if (r.genre_ids.includes(16) && (r.vote_average < 7.5 || r.vote_count < 2000)) continue;   // only the top animation
+        take(r);
+      }
+      if (page >= d.total_pages) break;
+    }
+  }
+  for (let page = 1; !DIRECTOR && !WORLD && add.length < WANT && page <= 20; page++) {
     const d = await api("/discover/movie", {
       language: "en-US", with_original_language: "fr", sort_by: "vote_count.desc",
       "primary_release_date.gte": "2000-01-01", "vote_count.gte": 150, "vote_average.gte": 6.3,

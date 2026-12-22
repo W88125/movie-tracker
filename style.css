@@ -34,7 +34,7 @@ label{display:flex;flex-direction:column;gap:4px;font-weight:500}
 .pin{letter-spacing:.5em;font-size:24px;text-align:center;width:8em}
 
 /* swipe deck */
-#deck{position:relative;height:clamp(300px,calc(100svh - 476px - env(safe-area-inset-bottom,0px)),560px)}
+#deck{position:relative;height:clamp(280px,calc(100svh - 456px - env(safe-area-inset-bottom,0px)),560px)}
 .card{position:absolute;inset:0;border-radius:22px;padding:20px;display:flex;flex-direction:column;justify-content:flex-end;overflow:hidden;box-shadow:0 8px 20px #0007;touch-action:none;user-select:none;transition:transform .25s ease;background:var(--bg3)}
 .card.drag{transition:none}
 .card.under{transform:scale(.96) translateY(8px);filter:brightness(.7)}
@@ -195,3 +195,14 @@ label.check input{margin-top:2px;width:18px;height:18px;min-height:0;flex:none;p
 /* my answer on a movie: 4 choices in a 2 x 2 grid on narrow screens */
 #st{display:grid;grid-template-columns:repeat(4,auto)}
 @media(max-width:480px){#st{grid-template-columns:1fr 1fr}}
+
+/* order and filters: three small selects and the swipe count on one line */
+.sortbar{display:flex;gap:6px;align-items:center}
+.sortbar select{flex:1 1 0;min-width:0;min-height:36px;padding:2px 4px;font-size:16px;border-radius:10px}
+.sortbar.full{flex-direction:column;align-items:stretch;gap:12px}
+.sortbar.full label{display:flex;flex-direction:column;gap:6px}
+.sortbar.full select{min-height:44px;padding:0 10px}
+#sortChip{white-space:nowrap}
+.meterrow{display:flex;align-items:center;gap:10px}
+.meterrow .meter{flex:1}
+.meterrow .small{font-size:12px;line-height:1;white-space:nowrap}

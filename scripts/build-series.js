@@ -103,7 +103,7 @@ async function details(id) {
     return {
       id, kind: "tv", t: d.title, y, y2: d.running ? null : +(d.lastAir || d.first).slice(0, 4),
       g: (d.g || "D") + (d.lang === "fr" ? "Z" : ""), p: d.overview || "", rt: null, tmdb: d.tmdb, date: d.first, poster: d.poster, yt: d.yt,
-      vote: d.vote, runtime: d.run, cast: d.cast, dir: d.creators, net: d.net, status: d.status, se: d.se, next: d.next
+      vote: d.vote, votes: d.votes ?? null, runtime: d.run, cast: d.cast, dir: d.creators, net: d.net, status: d.status, se: d.se, next: d.next
     };
   });
   const json = '{"series":[\n' + shows.map(o => JSON.stringify(o)).join(",\n") + "\n]}\n";

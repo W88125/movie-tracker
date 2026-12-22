@@ -248,20 +248,67 @@ function renderSignIn() {
 /* ---------- shared bits ---------- */
 const genreTags = m => [...m.g].map(c => `<span class="tag">${esc(G[c])}</span>`).join("");
 const scores = m => isTV(m)
-  ? [m.vote ? `TMDB ${m.vote}/10` : "", word(m.se.length, "season", "seasons"), word(totalEps(m), "episode", "episodes"),
+  ? [m.vote ? `TMDB ${m.vote}/10${nVotes(m)}` : "", word(m.se.length, "season", "seasons"), word(totalEps(m), "episode", "episodes"),
      m.status === "Canceled" ? "cancelled" : m.y2 ? "ended" : "ongoing"].filter(Boolean).join(" · ")
-  : [m.rt ? `RT ${m.rt}%` : "", m.vote ? `TMDB ${m.vote}/10` : "", m.runtime ? `${Math.floor(m.runtime / 60)}h${String(m.runtime % 60).padStart(2, "0")}` : ""].filter(Boolean).join(" · ");
+  : [m.rt ? `RT ${m.rt}%` : "", m.vote ? `TMDB ${m.vote}/10${nVotes(m)}` : "", m.runtime ? `${Math.floor(m.runtime / 60)}h${String(m.runtime % 60).padStart(2, "0")}` : ""].filter(Boolean).join(" · ");
 const trailer = m => m.yt ? "https://www.youtube.com/watch?v=" + m.yt : "https://www.youtube.com/results?search_query=" + encodeURIComponent(`${m.ten || m.t} ${m.y}${isTV(m) ? " series" : ""} official trailer`);
+// how many people rated it on TMDB: " (12k)"
+const nVotes = m => !m.votes ? "" : m.votes >= 1000 ? ` (${m.votes >= 9500 ? Math.round(m.votes / 1000) : (m.votes / 1000).toFixed(1).replace(".0", "")}k)` : ` (${m.votes})`;
 // chosen genre chips combine: French + Action = French action films
 const inGenres = m => gsel.every(c => m.g.includes(c));
-function genreChips(counter) {
-  return `<div class="scroll" id="genres" aria-label="Filter by genre"><button data-g="" aria-pressed="${!gsel.length}">All genres</button>${
+
+// order and filter by TMDB rating and number of votes, on Swipe and Lists (remembered per device)
+let sortBy = localStorage.getItem("mt.sort") || "votes";
+let fRate = +(localStorage.getItem("mt.minrate") || 0), fVotes = +(localStorage.getItem("mt.minvotes") || 0);
+const passes = m => (!fRate || (m.vote ?? 0) >= fRate) && (!fVotes || (m.votes ?? 0) >= fVotes);
+const inFilter = m => inGenres(m) && passes(m);
+const dateOf = m => m.date || String(m.y);
+const SORTS = {
+  votes: (a, b) => (b.votes || 0) - (a.votes || 0),
+  rating: (a, b) => (b.vote || 0) - (a.vote || 0) || (b.votes || 0) - (a.votes || 0),
+  new: (a, b) => dateOf(b).localeCompare(dateOf(a)),
+  old: (a, b) => dateOf(a).localeCompare(dateOf(b))
+};
+const sorted = list => list.sort(SORTS[sortBy] || SORTS.votes);
+const SORT_NAMES = { votes: "Popular", rating: "Top rated", new: "Newest", old: "Oldest" };
+const opt = (v, cur, n) => `<option value="${v}"${String(v) === String(cur) ? " selected" : ""}>${n}</option>`;
+// full: one labelled choice per line (the sheet Swipe opens); otherwise three small selects in a row (Lists)
+function sortBar(full) {
+  const sel = (id, label, cur, list) => { const h = `<select data-k="${id}" aria-label="${label}">${list.map(([v, n]) => opt(v, cur, n)).join("")}</select>`; return full ? `<label>${label}${h}</label>` : h; };
+  return `<div class="sortbar${full ? " full" : ""}">
+    ${sel("sortBy", "Order", sortBy, Object.entries(SORT_NAMES))}
+    ${sel("fRate", "Minimum TMDB rating", fRate, [[0, "★ Any"], [6, "★ 6+"], [7, "★ 7+"], [7.5, "★ 7.5+"], [8, "★ 8+"]])}
+    ${sel("fVotes", "Minimum number of TMDB votes", fVotes, [[0, "👥 Any"], [1000, "👥 1k+"], [5000, "👥 5k+"], [10000, "👥 10k+"]])}</div>`;
+}
+// Swipe's chip in the genre row: "⇅ Popular · ★ 7+ · 👥 1k+"
+const sortChip = () => `<button id="sortChip" aria-pressed="${!!(fRate || fVotes || sortBy !== "votes")}" aria-label="Order and filters">⇅ ${SORT_NAMES[sortBy] || SORT_NAMES.votes}${fRate ? ` · ★ ${fRate}+` : ""}${fVotes ? ` · 👥 ${fVotes / 1000}k+` : ""}</button>`;
+function openSortSheet() {
+  $("sheetBody").innerHTML = `<button class="close" id="x" aria-label="Close">✕</button><h2>Order and filters</h2>
+    ${sortBar(true)}
+    <p class="small" style="margin:0">Ratings and vote counts come from TMDB. Fewer votes means a less-known film.</p>
+    <button class="primary" id="sortDone">Done</button>`;
+  const d = $("sheet"); if (!d.open) d.showModal();
+  bindSortBar($("sheetBody").querySelector(".sortbar"));
+  $("x").onclick = $("sortDone").onclick = () => d.close();
+}
+function bindSortBar(root) {
+  root.onchange = e => {
+    const k = e.target.dataset.k;
+    if (k === "sortBy") localStorage.setItem("mt.sort", sortBy = e.target.value);
+    if (k === "fRate") localStorage.setItem("mt.minrate", fRate = +e.target.value);
+    if (k === "fVotes") localStorage.setItem("mt.minvotes", fVotes = +e.target.value);
+    render();
+  };
+}
+function genreChips(counter, lead = "") {
+  return `<div class="scroll" id="genres" aria-label="Filter by genre">${lead}<button data-g="" aria-pressed="${!gsel.length}">All genres</button>${
     // only genres this catalog has (series have no Horror or Musical, for example)
     Object.entries(G).filter(([c]) => gsel.includes(c) || pool().some(m => m.g.includes(c))).map(([c, n]) => `<button data-g="${c}" aria-pressed="${gsel.includes(c)}">${esc(n)}${counter ? ` <span class="small">${counter(c)}</span>` : ""}</button>`).join("")}</div>`;
 }
 function bindGenres() {
   $("genres").onclick = e => {
     const b = e.target.closest("button"); if (!b) return;
+    if (b.id === "sortChip") return openSortSheet();
     const c = b.dataset.g;
     gsel = !c ? [] : gsel.includes(c) ? gsel.filter(x => x !== c) : [...gsel, c];
     localStorage.setItem("mt.genres", JSON.stringify(gsel)); shown = 3; render();
@@ -279,13 +326,12 @@ function marksBadges(m) {
 }
 
 /* ---------- swipe ---------- */
-const queue = () => pool().filter(m => inGenres(m) && !status(S.me, m.id));
+const queue = () => sorted(pool().filter(m => inFilter(m) && !status(S.me, m.id)));
 function renderSwipe() {
-  const all = pool().filter(inGenres), q = queue(), done = all.length - q.length;
-  const left = c => pool().filter(m => m.g.includes(c) && inGenres(m) && !status(S.me, m.id)).length;
-  $("view").innerHTML = `${kindSwitch()}${genreChips(left)}
-    <div class="row" style="justify-content:space-between"><span class="small">${done} of ${all.length} sorted</span><span class="small">${kind === "tv" ? "→ seen, even partly · ← not seen" : "Swipe right: seen. Left: not seen."}</span></div>
-    <div class="meter"><div style="width:${all.length ? done / all.length * 100 : 0}%"></div></div>
+  const all = pool().filter(inFilter), q = queue(), done = all.length - q.length;
+  const left = c => pool().filter(m => m.g.includes(c) && inFilter(m) && !status(S.me, m.id)).length;
+  $("view").innerHTML = `${kindSwitch()}${genreChips(left, sortChip())}
+    <div class="meterrow"><div class="meter"><div style="width:${all.length ? done / all.length * 100 : 0}%"></div></div><span class="small">${done} of ${all.length} sorted</span></div>
     <div id="deck">${q.length ? (q[1] ? card(q[1], true) : "") + card(q[0]) :
       `<div class="empty"><h2>All sorted here!</h2><p class="small">Pick another genre, or open Tonight to find something nobody has seen.</p></div>`}</div>
     <div class="acts">
@@ -302,10 +348,12 @@ function renderSwipe() {
   bindGenres(); bindKind();
   if (!q.length) document.querySelectorAll(".acts button:not(.b-undo)").forEach(b => b.disabled = true);
   document.querySelectorAll(".acts").forEach(r => r.onclick = e => { const b = e.target.closest("button"); if (b) act(b.dataset.a); });
-  // long titles or summaries: shorten the summary until the card fits its frame
+  // long titles or summaries, or a short screen: give things up until the card fits its frame
+  // (summary to 2 lines, then 1, then the cast, then the genre tags)
   for (const c of document.querySelectorAll(".card")) {
-    const p = c.querySelector("p"), g = c.querySelector(".gen");
-    for (const n of [2, 1]) { if (g.offsetTop >= 0) break; p.style.webkitLineClamp = n; }
+    const p = c.querySelector("p"), g = c.querySelector(".gen"), cast = c.querySelector(".cast");
+    const steps = [() => p.style.webkitLineClamp = 2, () => p.style.webkitLineClamp = 1, () => cast && (cast.hidden = true), () => g.style.display = "none"];
+    for (const step of steps) { if (g.offsetTop >= 0) break; step(); }
   }
   const top = document.querySelector(".card:not(.under)");
   if (top) bindDrag(top);
@@ -534,7 +582,9 @@ function listFor(seg) {
     watching: m => watchedCount(S.me, m) > 0 && !!nextEp(S.me, m),
     done: m => watchedCount(S.me, m) > 0 && !nextEp(S.me, m)
   }[seg] || (seg.startsWith("p:") ? (m => status(seg.slice(2), m.id) === "seen") : () => true);
-  let list = pool().filter(f);
+  let list = pool().filter(m => f(m) && passes(m));
+  // Watching keeps the last-watched order, Ratings the best-rated order
+  if (seg !== "watching" && seg !== "rated") sorted(list);
   if (seg === "watching") { const o = recentTV(); list.sort((a, b) => ((o.indexOf(a.id) + 1) || 999) - ((o.indexOf(b.id) + 1) || 999)); }
   if (seg === "rated") list.sort((a, b) => Math.max(...ppl.map(p => mark(p, b.id)?.r || 0)) - Math.max(...ppl.map(p => mark(p, a.id)?.r || 0)));
   return list;
@@ -546,7 +596,7 @@ function renderLists() {
   let body;
   if (q) {
     // search finds movies and series alike
-    const hits = [...MOVIES, ...SERIES].filter(m => (m.t + " " + (m.ten || "") + " " + m.y + " " + m.cast.join(" ") + " " + m.dir.join(" ")).toLowerCase().includes(q)).slice(0, 60);
+    const hits = sorted([...MOVIES, ...SERIES].filter(m => passes(m) && (m.t + " " + (m.ten || "") + " " + m.y + " " + m.cast.join(" ") + " " + m.dir.join(" ")).toLowerCase().includes(q))).slice(0, 60);
     body = `<p class="small" style="margin:0">${hits.length} found in the catalog</p>` + rows(hits);
   } else if (listSeg === "log") {
     body = S.log.length ? `<ul class="items">${S.log.map(l => {
@@ -561,8 +611,9 @@ function renderLists() {
   }
   $("view").innerHTML = `${kindSwitch()}<input id="q" type="search" placeholder="Search titles, actors, directors" value="${esc(query)}" style="width:100%">
     <div class="scroll" id="segs">${segs.map(([k, n]) => `<button data-s="${k}" aria-pressed="${!q && k === listSeg}">${esc(n)}</button>`).join("")}</div>
+    ${listSeg === "log" && !q ? "" : sortBar()}
     <div id="list" style="display:flex;flex-direction:column;gap:8px">${body}</div>`;
-  bindKind();
+  bindKind(); const sb = $("view").querySelector(".sortbar"); if (sb) bindSortBar(sb);
   const qi = $("q");
   qi.oninput = () => { query = qi.value; const pos = qi.selectionStart; renderLists(); const n = $("q"); n.focus(); n.setSelectionRange(pos, pos); };
   $("segs").onclick = e => { const b = e.target.closest("button"); if (!b) return; listSeg = b.dataset.s; query = ""; renderLists(); };
