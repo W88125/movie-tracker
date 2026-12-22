@@ -16,7 +16,7 @@ const D = {
   ". This product uses the TMDB API but is not endorsed or certified by TMDB.": ". Ce produit utilise l'API TMDB mais n'est ni approuvé ni certifié par TMDB.",
   "Demo mode: data stays in this browser.": "Mode démo : les données restent dans ce navigateur.",
   "Report a bug or suggest an idea": "Signaler un bug ou proposer une idée",
-  "Install the app": "Installer l'application",
+  "Install the app": "Installer l'application", "My profile": "Mon profil",
   // sign in
   "Welcome": "Bienvenue", "Opening the invite…": "Ouverture de l'invitation…",
   "Type your household code, or open the invite link someone sent you.": "Tapez le code du foyer, ou ouvrez le lien d'invitation qu'on vous a envoyé.",

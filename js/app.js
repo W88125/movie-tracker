@@ -184,7 +184,8 @@ async function inviteSheet(code) {
 function render() {
   installBar();
   $("mode").textContent = B.kind === "demo" ? " Demo mode: data stays in this browser." : "";
-  if (!S) { $("tabs").hidden = true; $("who").textContent = ""; return renderSignIn(); }
+  if (!S) { $("tabs").hidden = true; $("who").textContent = ""; $("who").hidden = true; return renderSignIn(); }
+  $("who").hidden = false;
   $("tabs").hidden = false;
   $("who").textContent = face(person(S.me)) + (person(S.me)?.name || "");
   for (const b of $("tabs").querySelectorAll("button")) b.setAttribute("aria-pressed", b.dataset.v === view);
@@ -1071,10 +1072,10 @@ $("toast").onclick = e => {
 };
 
 /* ------------------------------ wiring ------------------------------ */
-$("tabs").onclick = e => {
-  const b = e.target.closest("button"); if (!b) return;
-  view = b.dataset.v; localStorage.setItem("mt.view", view); shown = 3; render(); scrollTo(0, 0);
-};
+const goTo = v => { view = v; localStorage.setItem("mt.view", view); shown = 3; render(); scrollTo(0, 0); };
+$("tabs").onclick = e => { const b = e.target.closest("button"); if (b) goTo(b.dataset.v); };
+// my name at the top opens Me
+$("who").onclick = () => goTo("me");
 addEventListener("keydown", e => {
   if (!S || view !== "swipe" || $("sheet").open || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
   const k = { ArrowRight: "seen", ArrowLeft: "unseen", ArrowDown: "skip", ArrowUp: "nope", w: "want", W: "want", Backspace: "undo", z: "undo" }[e.key];
