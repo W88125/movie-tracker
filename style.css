@@ -140,3 +140,8 @@ label.check input{margin-top:2px;width:18px;height:18px;min-height:0;flex:none;p
 .fblist .reply{color:var(--seen)}
 .tag.st-planned{background:#3b82f633}.tag.st-done{background:#22c55e33}.tag.st-wontfix{background:#ffffff14}
 #fbLink{color:inherit;display:block;margin-top:6px}
+
+/* small extras */
+@media (hover:none) { .keyhint{display:none} }
+.night{display:block;margin-top:2px}
+.linkbtn{background:none;min-height:0;padding:0 4px;color:var(--mute);text-decoration:underline;font-size:13px}
