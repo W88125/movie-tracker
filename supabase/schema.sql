@@ -1,4 +1,4 @@
--- Movie tracker database (version 3: groups with invite links, taste profiles, feedback)
+-- Movie tracker database (version 4: groups with invite links, taste profiles, feedback, TV episodes)
 -- Lives in the same Supabase project as the family wishlist: every table and
 -- function here starts with mt_ and never touches the wishlist's wl_ ones.
 -- Run in Supabase (safe to run again, it keeps your data):
@@ -16,7 +16,8 @@
 --    share a group with, and only their marks, ratings and movie nights.
 --  * Tables are locked (row level security, no policies). The app only calls the
 --    mt_* functions below, which check who is asking.
---  * The movie catalog itself is a static file in the app (data/movies.json).
+--  * The movie and series catalogs are static files in the app (data/movies.json, data/series.json).
+--    Series use the same marks as movies (their ids start with tv-); episodes are in mt_eps.
 
 
 -- ---------- tables ----------
@@ -114,6 +115,16 @@ create table if not exists public.mt_feedback (
 );
 create index if not exists mt_feedback_new on public.mt_feedback (status, created_at desc);
 
+-- TV episodes watched (version 4): one row per person, series and season, with the episode numbers
+create table if not exists public.mt_eps (
+  person_id  uuid not null references public.mt_people(id) on delete cascade,
+  show_id    text not null check (show_id ~ '^tv-[a-z0-9-]{1,120}$'),
+  season     smallint not null check (season between 0 and 500),
+  eps        smallint[] not null check (cardinality(eps) between 1 and 3000),
+  updated_at timestamptz not null default now(),
+  primary key (person_id, show_id, season)
+);
+
 alter table public.mt_config   enable row level security;
 alter table public.mt_people   enable row level security;
 alter table public.mt_sessions enable row level security;
@@ -123,8 +134,9 @@ alter table public.mt_log      enable row level security;
 alter table public.mt_groups   enable row level security;
 alter table public.mt_members  enable row level security;
 alter table public.mt_feedback enable row level security;
+alter table public.mt_eps      enable row level security;
 revoke all on public.mt_config, public.mt_people, public.mt_sessions, public.mt_tries,
-              public.mt_marks, public.mt_log, public.mt_groups, public.mt_members, public.mt_feedback from anon, authenticated;
+              public.mt_marks, public.mt_log, public.mt_groups, public.mt_members, public.mt_feedback, public.mt_eps from anon, authenticated;
 
 
 -- ---------- helpers (not callable from the app) ----------
@@ -377,7 +389,9 @@ begin
     'log', coalesce((select jsonb_agg(jsonb_build_object('id', l.id, 'm', l.movie_id, 'd', l.watched_on,
                 'people', (select jsonb_agg(u) from unnest(l.people) u where u = any(circle)))
                 order by l.watched_on desc, l.created_at desc)
-              from (select * from mt_log where people && circle order by watched_on desc, created_at desc limit 300) l), '[]'::jsonb)
+              from (select * from mt_log where people && circle order by watched_on desc, created_at desc limit 300) l), '[]'::jsonb),
+    'eps', coalesce((select jsonb_agg(jsonb_build_object('p', e.person_id, 'm', e.show_id, 's', e.season, 'e', e.eps))
+              from mt_eps e where e.person_id = any(circle)), '[]'::jsonb)
   );
 end $$;
 
@@ -403,6 +417,27 @@ begin
     want   = coalesce(p_want, m.want),
     note   = case when p_note is null then m.note else nullif(btrim(p_note), '') end,
     updated_at = now();
+end $$;
+
+-- TV episodes: sets the watched episodes of some seasons of one series, for the signed-in person.
+-- p_seasons = {"1": [1,2,3], "2": []}: each season listed is replaced; an empty list clears it.
+create or replace function public.mt_set_eps(p_show text, p_seasons jsonb)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := mt_viewer(); k text; v jsonb; list smallint[];
+begin
+  if p_show !~ '^tv-[a-z0-9-]{1,120}$' or jsonb_typeof(p_seasons) <> 'object'
+     or (select count(*) from jsonb_object_keys(p_seasons)) > 200 then raise exception 'bad_input'; end if;
+  for k, v in select * from jsonb_each(p_seasons) loop
+    if k !~ '^[0-9]{1,3}$' or jsonb_typeof(v) <> 'array' or jsonb_array_length(v) > 3000 then raise exception 'bad_input'; end if;
+    select array_agg(distinct x::smallint order by x::smallint) into list
+      from jsonb_array_elements_text(v) x where x ~ '^[0-9]{1,4}$' and x::int between 1 and 5000;
+    if list is null then
+      delete from mt_eps e where e.person_id = me and e.show_id = p_show and e.season = k::smallint;
+    else
+      insert into mt_eps as e (person_id, show_id, season, eps) values (me, p_show, k::smallint, list)
+      on conflict (person_id, show_id, season) do update set eps = excluded.eps, updated_at = now();
+    end if;
+  end loop;
 end $$;
 
 -- several marks at once (first import from the old swipe page): [{"m": id, "s": status, "r": rating}]
@@ -546,7 +581,7 @@ begin
     'mt_join_group(text)', 'mt_new_group(text)', 'mt_new_link(uuid)', 'mt_rename_group(uuid, text)', 'mt_make_admin(uuid, uuid)',
     'mt_leave_group(uuid)', 'mt_state()', 'mt_mark(text, text, int, boolean, text, boolean, boolean)', 'mt_mark_many(jsonb)',
     'mt_set_prefs(text[], int, numeric)', 'mt_set_profile(jsonb)', 'mt_rename(text)', 'mt_watched(text, uuid[], date, int)',
-    'mt_unlog(uuid)', 'mt_send_feedback(text, text, jsonb)', 'mt_my_feedback()'] loop
+    'mt_unlog(uuid)', 'mt_send_feedback(text, text, jsonb)', 'mt_my_feedback()', 'mt_set_eps(text, jsonb)'] loop
     execute 'revoke execute on function public.' || f || ' from public, anon';
     execute 'grant execute on function public.' || f || ' to authenticated';
   end loop;

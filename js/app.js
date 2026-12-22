@@ -29,7 +29,10 @@ const ERR = {
 const msg = e => ERR[e?.message] || e?.message || String(e);
 const fail = (e, before = "") => toast(esc(before + msg(e)));   // toasts render HTML: escape error text
 
-let G = {}, MOVIES = [], BY = new Map();
+let G = {}, MOVIES = [], SERIES = [], BY = new Map();
+// Movies or Series, on Tonight, Swipe and Lists
+let kind = localStorage.getItem("mt.kind") === "tv" ? "tv" : "movie";
+let EP = new Map();           // "person|series" -> Map(season -> Set(episode numbers))
 let S = null;                 // { me, people, groups, marks, log }
 let MK = new Map();           // "person|movie" -> mark
 // app shortcuts (long-press the icon) open ?view=tonight or ?view=swipe
@@ -56,7 +59,76 @@ const close = () => closeIds().map(person);
 const face = p => (p?.prefs?.emoji ? p.prefs.emoji + " " : "");
 const label = p => p.id === S.me ? "Me" : p.name;
 const inviteUrl = code => location.origin + location.pathname + "#join=" + encodeURIComponent(code);
-function index() { MK = new Map(S.marks.map(x => [x.p + "|" + x.m, x])); }
+function index() {
+  MK = new Map(S.marks.map(x => [x.p + "|" + x.m, x]));
+  EP = new Map();
+  for (const x of S.eps || []) {
+    const k = x.p + "|" + x.m;
+    if (!EP.has(k)) EP.set(k, new Map());
+    EP.get(k).set(+x.s, new Set(x.e.map(Number)));
+  }
+}
+
+/* ---------- series and episodes ---------- */
+const isTV = m => m?.kind === "tv";
+const pool = () => kind === "tv" ? SERIES : MOVIES;
+const word = (n, one, many) => n + " " + (n === 1 ? one : many);
+const things = () => kind === "tv" ? "series" : "movies";
+const yearOf = m => !isTV(m) ? String(m.y) : m.y2 ? (m.y2 === m.y ? String(m.y) : m.y + "–" + m.y2) : m.y + "–";
+const totalEps = m => m.se.reduce((a, x) => a + x[1], 0);
+const SE = (s, e) => "S" + s + " E" + e;
+const epsOf = (p, id) => EP.get(p + "|" + id) || new Map();
+function watchedCount(p, m) {
+  let n = 0;
+  const w = epsOf(p, m.id);
+  for (const [s, max] of m.se) for (const e of w.get(s) || []) if (e <= max) n++;
+  return n;
+}
+// the episode after the last one watched; S1 E1 if none. Past the end, the first one skipped.
+// null only when every aired episode is watched.
+function nextEp(p, m) {
+  const w = epsOf(p, m.id);
+  let li = -1, le = 0;
+  m.se.forEach(([s, max], i) => { for (const e of w.get(s) || []) if (e <= max && (i > li || (i === li && e > le))) { li = i; le = e; } });
+  if (li < 0) return [m.se[0][0], 1];
+  if (le < m.se[li][1]) return [m.se[li][0], le + 1];
+  if (m.se[li + 1]) return [m.se[li + 1][0], 1];
+  for (const [s, max] of m.se) { const got = w.get(s); for (let e = 1; e <= max; e++) if (!got?.has(e)) return [s, e]; }
+  return null;
+}
+// series I touched lately come first in "Continue watching"
+const recentTV = () => JSON.parse(localStorage.getItem("mt.recentTV") || "[]");
+const touchTV = id => localStorage.setItem("mt.recentTV", JSON.stringify([id, ...recentTV().filter(x => x !== id)].slice(0, 50)));
+const epChain = new Map();    // one save at a time per series, in order
+function saveEps(m, seasons) {
+  const k = S.me + "|" + m.id, map = new Map(epsOf(S.me, m.id));
+  for (const [sn, list] of Object.entries(seasons)) list.length ? map.set(+sn, new Set(list)) : map.delete(+sn);
+  EP.set(k, map);
+  touchTV(m.id);
+  // watching any episode counts as having seen the series
+  if (watchedCount(S.me, m) && status(S.me, m.id) !== "seen") save(m.id, { s: "seen" });
+  const p = (epChain.get(m.id) || Promise.resolve())
+    .then(() => B.setEps(m.id, seasons))
+    .catch(async e => { fail(e, "Not saved: "); await refresh(); });
+  epChain.set(m.id, p);
+}
+const fullSeason = n => Array.from({ length: n }, (_, i) => i + 1);
+function markNext(m) {
+  const nx = nextEp(S.me, m); if (!nx) return null;
+  const [sn, e] = nx;
+  saveEps(m, { [sn]: [...(epsOf(S.me, m.id).get(sn) || []), e] });
+  return nx;
+}
+function kindSwitch() {
+  return `<div class="seg kind" id="kind" aria-label="Movies or series">
+    <button data-k="movie" aria-pressed="${kind === "movie"}">🎬 Movies</button><button data-k="tv" aria-pressed="${kind === "tv"}">📺 Series</button></div>`;
+}
+function bindKind() {
+  $("kind").onclick = e => {
+    const b = e.target.closest("button"); if (!b || b.dataset.k === kind) return;
+    kind = b.dataset.k; localStorage.setItem("mt.kind", kind); shown = 3; hist = []; render(); scrollTo(0, 0);
+  };
+}
 function localMark(m, o) {
   const k = S.me + "|" + m;
   let x = MK.get(k);
@@ -166,13 +238,17 @@ function renderSignIn() {
 
 /* ---------- shared bits ---------- */
 const genreTags = m => [...m.g].map(c => `<span class="tag">${esc(G[c])}</span>`).join("");
-const scores = m => [m.rt ? `RT ${m.rt}%` : "", m.vote ? `TMDB ${m.vote}/10` : "", m.runtime ? `${Math.floor(m.runtime / 60)}h${String(m.runtime % 60).padStart(2, "0")}` : ""].filter(Boolean).join(" · ");
-const trailer = m => m.yt ? "https://www.youtube.com/watch?v=" + m.yt : "https://www.youtube.com/results?search_query=" + encodeURIComponent(`${m.t} ${m.y} official trailer`);
+const scores = m => isTV(m)
+  ? [m.vote ? `TMDB ${m.vote}/10` : "", word(m.se.length, "season", "seasons"), word(totalEps(m), "episode", "episodes"),
+     m.status === "Canceled" ? "cancelled" : m.y2 ? "ended" : "ongoing"].filter(Boolean).join(" · ")
+  : [m.rt ? `RT ${m.rt}%` : "", m.vote ? `TMDB ${m.vote}/10` : "", m.runtime ? `${Math.floor(m.runtime / 60)}h${String(m.runtime % 60).padStart(2, "0")}` : ""].filter(Boolean).join(" · ");
+const trailer = m => m.yt ? "https://www.youtube.com/watch?v=" + m.yt : "https://www.youtube.com/results?search_query=" + encodeURIComponent(`${m.t} ${m.y}${isTV(m) ? " series" : ""} official trailer`);
 // chosen genre chips combine: French + Action = French action films
 const inGenres = m => gsel.every(c => m.g.includes(c));
 function genreChips(counter) {
   return `<div class="scroll" id="genres" aria-label="Filter by genre"><button data-g="" aria-pressed="${!gsel.length}">All genres</button>${
-    Object.entries(G).map(([c, n]) => `<button data-g="${c}" aria-pressed="${gsel.includes(c)}">${esc(n)}${counter ? ` <span class="small">${counter(c)}</span>` : ""}</button>`).join("")}</div>`;
+    // only genres this catalog has (series have no Horror or Musical, for example)
+    Object.entries(G).filter(([c]) => gsel.includes(c) || pool().some(m => m.g.includes(c))).map(([c, n]) => `<button data-g="${c}" aria-pressed="${gsel.includes(c)}">${esc(n)}${counter ? ` <span class="small">${counter(c)}</span>` : ""}</button>`).join("")}</div>`;
 }
 function bindGenres() {
   $("genres").onclick = e => {
@@ -186,20 +262,21 @@ function marksBadges(m) {
   return close().map(p => {
     const x = mark(p.id, m.id); if (!x) return "";
     const label = face(p) + (p.id === S.me ? "Me" : p.name);
-    const bits = [x.s === "seen" ? "✓" : x.s === "unseen" ? "✗" : x.s === "skip" ? "?" : "", x.r ? x.r + "/10" : "", x.w ? "♥" : ""].filter(Boolean).join(" ");
+    const n = isTV(m) ? watchedCount(p.id, m) : 0;
+    const bits = [x.s === "seen" ? "✓" : x.s === "unseen" ? "✗" : x.s === "skip" ? "?" : "", n ? n + "/" + totalEps(m) : "", x.r ? x.r + "/10" : "", x.w ? "♥" : ""].filter(Boolean).join(" ");
     if (!bits) return "";
     return `<span class="mk ${x.s === "seen" ? "seen" : x.w ? "want" : x.s === "unseen" ? "unseen" : ""}">${esc(label)} ${bits}</span>`;
   }).join("");
 }
 
 /* ---------- swipe ---------- */
-const queue = () => MOVIES.filter(m => inGenres(m) && !status(S.me, m.id));
+const queue = () => pool().filter(m => inGenres(m) && !status(S.me, m.id));
 function renderSwipe() {
-  const pool = MOVIES.filter(inGenres), q = queue(), done = pool.length - q.length;
-  const left = c => MOVIES.filter(m => m.g.includes(c) && inGenres(m) && !status(S.me, m.id)).length;
-  $("view").innerHTML = `${genreChips(left)}
-    <div class="row" style="justify-content:space-between"><span class="small">${done} of ${pool.length} sorted</span><span class="small">Swipe right: seen. Left: not seen.</span></div>
-    <div class="meter"><div style="width:${pool.length ? done / pool.length * 100 : 0}%"></div></div>
+  const all = pool().filter(inGenres), q = queue(), done = all.length - q.length;
+  const left = c => pool().filter(m => m.g.includes(c) && inGenres(m) && !status(S.me, m.id)).length;
+  $("view").innerHTML = `${kindSwitch()}${genreChips(left)}
+    <div class="row" style="justify-content:space-between"><span class="small">${done} of ${all.length} sorted</span><span class="small">${kind === "tv" ? "→ seen, even partly · ← not seen" : "Swipe right: seen. Left: not seen."}</span></div>
+    <div class="meter"><div style="width:${all.length ? done / all.length * 100 : 0}%"></div></div>
     <div id="deck">${q.length ? (q[1] ? card(q[1], true) : "") + card(q[0]) :
       `<div class="empty"><h2>All sorted here!</h2><p class="small">Pick another genre, or open Tonight to find something nobody has seen.</p></div>`}</div>
     <div class="acts">
@@ -210,7 +287,7 @@ function renderSwipe() {
       <button class="b-yes" data-a="seen">Seen →</button>
     </div>
     <p class="small keyhint" style="margin:0">Keys: → seen, ← not seen, ↓ skip, W want, Backspace undo.</p>`;
-  bindGenres();
+  bindGenres(); bindKind();
   if (!q.length) document.querySelectorAll(".acts button:not(.b-undo)").forEach(b => b.disabled = true);
   document.querySelector(".acts").onclick = e => { const b = e.target.closest("button"); if (b) act(b.dataset.a); };
   const top = document.querySelector(".card:not(.under)");
@@ -221,7 +298,7 @@ function card(m, under) {
     ${m.poster ? `<img class="poster" src="${IMG(m.poster)}" alt="" draggable="false" ${under ? 'loading="lazy"' : ""}>` : ""}
     <div class="gen">${genreTags(m)}</div>
     <div class="stamp s">Seen</div><div class="stamp n">Not seen</div>
-    <h2>${esc(m.t)} <span class="y">${m.y}</span></h2><p>${esc(m.p)}</p>
+    <h2>${esc(m.t)} <span class="y">${yearOf(m)}</span></h2><p>${esc(m.p)}</p>
     <div class="facts">${esc(scores(m))}</div>
     ${m.cast.length ? `<div class="cast">${esc(m.cast.slice(0, 3).join(", "))}</div>` : ""}
     <a class="trailer" href="${trailer(m)}" target="_blank" rel="noopener">▶ Trailer</a></div>`;
@@ -250,7 +327,7 @@ function undo() {
   renderSwipe();
 }
 function offerRating(m) {
-  toast(`<span class="tmsg">Seen <b>${esc(m.t)}</b></span><button data-rate="${m.id}">Rate it</button>`, true);
+  toast(`<span class="tmsg">Seen <b>${esc(m.t)}</b></span><button data-rate="${m.id}">${isTV(m) ? "Rate and track episodes" : "Rate it"}</button>`, true);
 }
 function bindDrag(el) {
   let x0 = null, dx = 0;
@@ -296,13 +373,13 @@ function picks() {
   }
   loved.sort((a, b) => b.r - a.r);
   const out = [], hidden = { avoid: 0, score: 0, long: 0 };
-  for (const m of MOVIES) {
+  for (const m of pool()) {
     if (!inGenres(m) || notTonight.has(m.id)) continue;
     if (m.date && m.date > today()) continue;
     if (who.some(p => status(p.id, m.id) === "seen")) continue;
     if (m.cast.some(c => avoid.has(c.toLowerCase()))) { hidden.avoid++; continue; }
     if ((m.rt != null && m.rt < minRt) || (m.vote != null && m.vote < minVote)) { hidden.score++; continue; }
-    if (m.runtime && m.runtime > maxRun) { hidden.long++; continue; }
+    if (!isTV(m) && m.runtime && m.runtime > maxRun) { hidden.long++; continue; }
     const why = [];
     let sc = (m.vote ?? 6.3) + (m.rt != null ? (m.rt - 70) / 30 : 0);
     const wanted = who.filter(p => mark(p.id, m.id)?.w);
@@ -323,7 +400,7 @@ function picks() {
     if (haters.length) why.push(`Heads-up: ${haters.map(p => p.id === S.me ? "you" : esc(p.name)).join(" and ")} usually skip ${esc([...m.g].filter(c => dislikeBy[c]).map(c => G[c]).join(", "))}`);
     const star = m.cast.find(c => fav.has(c.toLowerCase())), director = m.dir.find(c => fav.has(c.toLowerCase()));
     if (star) { sc += 1.2; why.push(`With ${esc(star)}`); }
-    if (director) { sc += 1.2; why.push(`Directed by ${esc(director)}`); }
+    if (director) { sc += 1.2; why.push(`${isTV(m) ? "Created" : "Directed"} by ${esc(director)}`); }
     const age = new Date().getFullYear() - m.y;
     sc += eraBonus(age);
     if (age <= 1) why.push("New this year");
@@ -341,19 +418,20 @@ function renderTonight() {
   const ids = who.map(p => p.id);
   // Home people first, then everyone else I share a group with
   const order = [...close(), ...S.people.filter(p => !closeIds().includes(p.id))];
-  $("view").innerHTML = `<div class="panel" style="gap:8px">
+  $("view").innerHTML = `${continuePanel()}<div class="panel" style="gap:8px">
       <h2>What should we watch?</h2>
+      ${kindSwitch()}
       <div class="row" id="watchers"><span class="small">Watching:</span>${order.map(p =>
         `<button data-p="${p.id}" aria-pressed="${ids.includes(p.id)}">${esc(face(p) + label(p))}</button>`).join("")}</div>
       ${genreChips()}
-      <p class="small" style="margin:0">Only films nobody watching has seen, with RT ${minRt}%+ and TMDB ${minVote}+ (${(minVote / 2).toFixed(1).replace(".0", "")}/5) when known${maxRun < Infinity ? `, up to ${Math.floor(maxRun / 60)}h${String(maxRun % 60).padStart(2, "0")}` : ""}.
+      <p class="small" style="margin:0">Only ${kind === "tv" ? "series" : "films"} nobody watching has seen, with ${kind === "tv" ? "" : `RT ${minRt}%+ and `}TMDB ${minVote}+ (${(minVote / 2).toFixed(1).replace(".0", "")}/5) when known${maxRun < Infinity && kind !== "tv" ? `, up to ${Math.floor(maxRun / 60)}h${String(maxRun % 60).padStart(2, "0")}` : ""}.
       ${hidden.avoid ? ` ${hidden.avoid} hidden for actors someone avoids.` : ""}${hidden.long ? ` ${hidden.long} too long.` : ""}</p>
     </div>
     <div id="picks" style="display:flex;flex-direction:column;gap:10px">${out.slice(0, shown).map((x, i) => bigCard(x, i)).join("") ||
-      `<div class="panel"><p style="margin:0">Nothing left with these filters. Try all genres, or swipe more movies.</p></div>`}</div>
+      `<div class="panel"><p style="margin:0">Nothing left with these filters. Try all genres, or swipe more ${things()}.</p></div>`}</div>
     <div class="row">${out.length > shown ? `<button id="more">More ideas</button>` : ""}<button id="shuffle" class="ghost">Shuffle</button>
       ${notTonight.size ? `<button id="reset" class="ghost">Bring back ${notTonight.size} skipped</button>` : ""}</div>`;
-  bindGenres();
+  bindGenres(); bindKind(); bindContinue();
   $("watchers").onclick = e => {
     const b = e.target.closest("button"); if (!b) return;
     const set = new Set(ids); set.has(b.dataset.p) ? set.delete(b.dataset.p) : set.add(b.dataset.p);
@@ -371,12 +449,32 @@ function renderTonight() {
     if (b.dataset.a === "watched") watchedSheet(id, ids);
   };
 }
+// series I'm in the middle of, with a button for the next episode
+function continuePanel() {
+  const order = recentTV();
+  const list = SERIES.map(m => ({ m, n: watchedCount(S.me, m), nx: nextEp(S.me, m) })).filter(x => x.n && x.nx)
+    .sort((a, b) => ((order.indexOf(a.m.id) + 1) || 999) - ((order.indexOf(b.m.id) + 1) || 999));
+  if (!list.length) return "";
+  return `<div class="panel cont"><h3>Continue watching</h3><ul class="items">${list.slice(0, 4).map(({ m, n, nx }) => `<li>
+    <button data-id="${m.id}"><img class="thumb" src="${IMG(m.poster, "w92")}" alt="" loading="lazy">
+      <span><b>${esc(m.t)}</b><span class="small">Next: ${SE(...nx)} · ${n}/${totalEps(m)} watched</span></span></button>
+    <button class="primary epnext" data-next="${m.id}" aria-label="Mark ${SE(...nx)} of ${esc(m.t)} as watched">✓ ${SE(...nx)}</button></li>`).join("")}</ul>
+    ${list.length > 4 ? `<p class="small" style="margin:0">${list.length - 4} more under Lists → Series → Watching.</p>` : ""}</div>`;
+}
+function bindContinue() {
+  document.querySelectorAll(".cont [data-id]").forEach(b => b.onclick = () => openSheet(b.dataset.id));
+  document.querySelectorAll(".cont [data-next]").forEach(b => b.onclick = () => {
+    const m = BY.get(b.dataset.next), nx = markNext(m);
+    if (nx) toast(`${esc(m.t)}: ${SE(...nx)} watched`);
+    render();
+  });
+}
 function bigCard({ m, why }, i) {
   return `<article class="big">
     <button data-a="open" data-id="${m.id}" style="padding:0;border-radius:12px;background:none" aria-label="Details for ${esc(m.t)}"><img src="${IMG(m.poster)}" alt="" loading="lazy"></button>
     <div class="body">
       <span class="rank">#${i + 1}</span>
-      <h3>${esc(m.t)} <span class="y">${m.y}</span></h3>
+      <h3>${esc(m.t)} <span class="y">${yearOf(m)}</span></h3>
       <div class="small">${esc([...m.g].map(c => G[c]).join(" · "))}</div>
       <div style="font-size:15px">${esc(m.p)}</div>
       <div class="facts">${esc(scores(m))}</div>
@@ -384,7 +482,7 @@ function bigCard({ m, why }, i) {
     </div>
       <div class="row acts2">
         <a class="trailer" href="${trailer(m)}" target="_blank" rel="noopener">▶ Trailer</a>
-        <button class="primary" data-a="watched" data-id="${m.id}">We watched it</button>
+        ${isTV(m) ? `<button class="primary" data-a="open" data-id="${m.id}">📺 Track episodes</button>` : `<button class="primary" data-a="watched" data-id="${m.id}">We watched it</button>`}
         <button data-a="seen" data-id="${m.id}">I've seen it</button>
         <button class="ghost" data-a="skip" data-id="${m.id}">Not tonight</button>
       </div></article>`;
@@ -392,10 +490,12 @@ function bigCard({ m, why }, i) {
 
 /* ---------- lists ---------- */
 function segments() {
-  const seg = [["want", "Watchlist"], ["none", "Nobody has seen"], ["me", "I've seen"]];
+  const seg = kind === "tv" ? [["watching", "Watching"], ["want", "Watchlist"], ["done", "Finished"], ["none", "Nobody has seen"], ["me", "I've seen"]]
+    : [["want", "Watchlist"], ["none", "Nobody has seen"], ["me", "I've seen"]];
   for (const p of close().filter(p => p.id !== S.me)) seg.push(["p:" + p.id, `${p.name} has seen`]);
   if (closeIds().length > 1) seg.push(["all", "Seen by all"]);
-  seg.push(["rated", "Ratings"], ["log", "Movie nights"]);
+  seg.push(["rated", "Ratings"]);
+  if (kind !== "tv") seg.push(["log", "Movie nights"]);
   return seg;
 }
 function listFor(seg) {
@@ -406,19 +506,23 @@ function listFor(seg) {
     none: m => !seenBy(m).length && ppl.some(p => status(p, m.id) === "unseen"),
     me: m => status(S.me, m.id) === "seen",
     all: m => seenBy(m).length === ppl.length,
-    rated: m => ppl.some(p => mark(p, m.id)?.r)
+    rated: m => ppl.some(p => mark(p, m.id)?.r),
+    watching: m => watchedCount(S.me, m) > 0 && !!nextEp(S.me, m),
+    done: m => watchedCount(S.me, m) > 0 && !nextEp(S.me, m)
   }[seg] || (seg.startsWith("p:") ? (m => status(seg.slice(2), m.id) === "seen") : () => true);
-  let list = MOVIES.filter(f);
+  let list = pool().filter(f);
+  if (seg === "watching") { const o = recentTV(); list.sort((a, b) => ((o.indexOf(a.id) + 1) || 999) - ((o.indexOf(b.id) + 1) || 999)); }
   if (seg === "rated") list.sort((a, b) => Math.max(...ppl.map(p => mark(p, b.id)?.r || 0)) - Math.max(...ppl.map(p => mark(p, a.id)?.r || 0)));
   return list;
 }
 function renderLists() {
   const segs = segments();
-  if (!segs.some(s => s[0] === listSeg)) listSeg = "want";
+  if (!segs.some(s => s[0] === listSeg)) listSeg = segs[0][0];
   const q = query.trim().toLowerCase();
   let body;
   if (q) {
-    const hits = MOVIES.filter(m => (m.t + " " + m.y + " " + m.cast.join(" ") + " " + m.dir.join(" ")).toLowerCase().includes(q)).slice(0, 60);
+    // search finds movies and series alike
+    const hits = [...MOVIES, ...SERIES].filter(m => (m.t + " " + m.y + " " + m.cast.join(" ") + " " + m.dir.join(" ")).toLowerCase().includes(q)).slice(0, 60);
     body = `<p class="small" style="margin:0">${hits.length} found in the catalog</p>` + rows(hits);
   } else if (listSeg === "log") {
     body = S.log.length ? `<ul class="items">${S.log.map(l => {
@@ -429,11 +533,12 @@ function renderLists() {
     }).join("")}</ul>` : `<p class="small">No movie nights yet. Use “We watched it” on Tonight, or “Log a movie night” on a movie.</p>`;
   } else {
     const list = listFor(listSeg);
-    body = `<p class="small" style="margin:0">${list.length} movies</p>` + (list.length ? rows(list) : "");
+    body = `<p class="small" style="margin:0">${word(list.length, kind === "tv" ? "series" : "movie", things())}</p>` + (list.length ? rows(list) : "");
   }
-  $("view").innerHTML = `<input id="q" type="search" placeholder="Search titles, actors, directors" value="${esc(query)}" style="width:100%">
+  $("view").innerHTML = `${kindSwitch()}<input id="q" type="search" placeholder="Search titles, actors, directors" value="${esc(query)}" style="width:100%">
     <div class="scroll" id="segs">${segs.map(([k, n]) => `<button data-s="${k}" aria-pressed="${!q && k === listSeg}">${esc(n)}</button>`).join("")}</div>
     <div id="list" style="display:flex;flex-direction:column;gap:8px">${body}</div>`;
+  bindKind();
   const qi = $("q");
   qi.oninput = () => { query = qi.value; const pos = qi.selectionStart; renderLists(); const n = $("q"); n.focus(); n.setSelectionRange(pos, pos); };
   $("segs").onclick = e => { const b = e.target.closest("button"); if (!b) return; listSeg = b.dataset.s; query = ""; renderLists(); };
@@ -442,27 +547,33 @@ function renderLists() {
 function rows(list) {
   return `<ul class="items">${list.map(m => `<li><button data-id="${m.id}">
     <img class="thumb" src="${IMG(m.poster, "w92")}" alt="" loading="lazy">
-    <span><b>${esc(m.t)}</b><span class="small">${m.y} · ${esc([...m.g].map(c => G[c]).slice(0, 2).join(", "))}</span></span>
+    <span><b>${esc(m.t)}</b><span class="small">${isTV(m) ? "📺 " : ""}${yearOf(m)} · ${esc([...m.g].filter(c => c !== "Z").map(c => G[c]).slice(0, 2).join(", "))}${isTV(m) && watchedCount(S.me, m) ? ` · ${nextEp(S.me, m) ? "next " + SE(...nextEp(S.me, m)) : "all watched"}` : ""}</span></span>
     <span class="marks">${marksBadges(m)}</span></button></li>`).join("")}</ul>`;
 }
 
 /* ---------- movie sheet ---------- */
 let sheetNext = false;   // opened from "Rate it" while swiping: the bottom button says Next
+let sheetId = null, openSeasons = new Set(), tapUpTo = false;
 function openSheet(id) {
   const m = BY.get(id); if (!m) return;
+  const keepScroll = sheetId === id && $("sheet").open ? $("sheet").scrollTop : 0;
+  if (sheetId !== id || !$("sheet").open) { openSeasons = new Set(); const nx = isTV(m) && nextEp(S.me, m); if (nx) openSeasons.add(nx[0]); }
+  sheetId = id;
   const x = mark(S.me, id) || {};
-  const rest = others().filter(p => closeIds().includes(p.id) || mark(p.id, id)?.s || mark(p.id, id)?.r).map(p => { const y = mark(p.id, id); return `<li>${esc(face(p) + p.name)}: ${y?.s === "seen" ? "seen" : y?.s === "unseen" ? "not seen" : y?.s === "skip" ? "not sure" : "not sorted yet"}${y?.r ? `, ${y.r}/10` : ""}${y?.w ? ", wants to watch" : ""}${y?.n ? ` — “${esc(y.n)}”` : ""}</li>`; }).join("");
+  const progress = p => { if (!isTV(m)) return ""; const n = watchedCount(p, m); if (!n) return ""; const nx = nextEp(p, m); return `, ${n}/${totalEps(m)} episodes${nx ? " (next " + SE(...nx) + ")" : ""}`; };
+  const rest = others().filter(p => closeIds().includes(p.id) || mark(p.id, id)?.s || mark(p.id, id)?.r).map(p => { const y = mark(p.id, id); return `<li>${esc(face(p) + p.name)}: ${y?.s === "seen" ? "seen" : y?.s === "unseen" ? "not seen" : y?.s === "skip" ? "not sure" : "not sorted yet"}${progress(p.id)}${y?.r ? `, ${y.r}/10` : ""}${y?.w ? ", wants to watch" : ""}${y?.n ? ` — “${esc(y.n)}”` : ""}</li>`; }).join("");
   const nights = S.log.filter(l => l.m === id);
   $("sheetBody").innerHTML = `
     <button class="close" id="x" aria-label="Close">✕</button>
     <div class="sheetTop"><img class="thumb" src="${IMG(m.poster)}" alt="">
       <div style="display:flex;flex-direction:column;gap:6px"><h2>${esc(m.t)}</h2>
-        <div class="small">${m.y}${m.dir.length ? " · " + esc(m.dir.join(", ")) : ""}</div>
+        <div class="small">${isTV(m) ? "📺 " : ""}${yearOf(m)}${m.dir.length ? " · " + (isTV(m) ? "by " : "") + esc(m.dir.join(", ")) : ""}${isTV(m) && m.net ? " · " + esc(m.net) : ""}</div>
         <div class="gen row" style="gap:4px">${genreTags(m)}</div>
         <div class="facts">${esc(scores(m))}</div>
         <a class="trailer" href="${trailer(m)}" target="_blank" rel="noopener" style="align-self:flex-start">▶ Trailer</a></div></div>
     <p style="margin:0">${esc(m.p)}</p>
     ${m.cast.length ? `<p class="small" style="margin:0">With ${esc(m.cast.slice(0, 6).join(", "))}</p>` : ""}
+    ${isTV(m) ? `<div id="epsBox">${epsBox(m)}</div>` : ""}
     <h3>Me</h3>
     <div class="seg" id="st">${[["seen", "Seen"], ["unseen", "Not seen"], ["skip", "Not sure"]].map(([k, n]) => `<button data-s="${k}" aria-pressed="${x.s === k}">${n}</button>`).join("")}</div>
     <div><div class="small">My rating</div><div class="rate" id="rate">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<button data-r="${n}" aria-pressed="${x.r === n}">${n}</button>`).join("")}</div></div>
@@ -471,10 +582,12 @@ function openSheet(id) {
     ${rest ? `<h3>Others</h3><ul style="margin:0;padding-left:18px">${rest}</ul>` : ""}
     ${nights.length ? `<div class="small">Movie nights: ${nights.map(l => `<span class="night">${esc(niceDate(l.d))} with ${esc(l.people.filter(p => p !== S.me).map(p => person(p)?.name || "?").join(", ") || "just me")}
       ${l.people.includes(S.me) ? `<button class="linkbtn" data-unlog="${l.id}" aria-label="Remove this movie night">remove</button>` : ""}</span>`).join("")}</div>` : ""}
-    ${others().length || x.s || x.r || x.w || x.n ? `<div class="row">${others().length ? `<button class="ghost" id="wt">📅 Log a movie night</button>` : ""}${x.s || x.r || x.w || x.n ? `<button class="ghost" id="clr">Clear my marks</button>` : ""}</div>` : ""}
-    <div class="sheetFoot"><span class="small">Your marks save as you tap.</span><button class="primary" id="done">${sheetNext ? "Next movie →" : "Done"}</button></div>`;
+    ${(others().length && !isTV(m)) || x.s || x.r || x.w || x.n ? `<div class="row">${others().length && !isTV(m) ? `<button class="ghost" id="wt">📅 Log a movie night</button>` : ""}${x.s || x.r || x.w || x.n ? `<button class="ghost" id="clr">Clear my marks</button>` : ""}</div>` : ""}
+    <div class="sheetFoot"><span class="small">Your marks save as you tap.</span><button class="primary" id="done">${sheetNext ? (isTV(m) ? "Next series →" : "Next movie →") : "Done"}</button></div>`;
   const d = $("sheet");
   if (!d.open) d.showModal();
+  if (keepScroll) d.scrollTop = keepScroll;
+  if (isTV(m)) bindEps(m);
   $("x").onclick = () => d.close();
   $("done").onclick = () => d.close();
   $("st").onclick = e => { const b = e.target.closest("button"); if (!b) return; const s = x.s === b.dataset.s ? null : b.dataset.s; save(id, { s, keep: false, r: x.r ?? null, ...(s === "seen" ? { w: false } : {}) }); openSheet(id); };
@@ -482,7 +595,11 @@ function openSheet(id) {
   $("want").onclick = () => { save(id, { w: !x.w }); openSheet(id); };
   $("note").onchange = () => save(id, { n: $("note").value });
   $("wt") && ($("wt").onclick = () => watchedSheet(id, watchers || closeIds()));
-  $("clr") && ($("clr").onclick = () => { save(id, { clear: true }); openSheet(id); });
+  $("clr") && ($("clr").onclick = () => {
+    if (isTV(m) && watchedCount(S.me, m) && !confirm("Also clear the episodes you marked?")) return;
+    if (isTV(m)) { const w = epsOf(S.me, id); if (w.size) saveEps(m, Object.fromEntries([...w.keys()].map(k => [k, []]))); }
+    save(id, { clear: true }); openSheet(id);
+  });
   $("sheetBody").querySelectorAll("[data-unlog]").forEach(b => b.onclick = async () => {
     if (!confirm("Remove this movie night? Everyone keeps their seen marks and ratings.")) return;
     try { await B.unlog(b.dataset.unlog); await refresh(); openSheet(id); toast("Movie night removed"); } catch (err) { fail(err); }
@@ -490,7 +607,64 @@ function openSheet(id) {
 }
 const niceDate = d => new Date(d + "T12:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 // closing any sheet redraws the screen; tapping the backdrop closes it
-$("sheet").addEventListener("close", () => { sheetNext = false; render(); });
+$("sheet").addEventListener("close", () => { sheetNext = false; sheetId = null; render(); });
+
+/* ---------- episodes (series sheet) ---------- */
+function epsBox(m) {
+  const n = watchedCount(S.me, m), all = totalEps(m), nx = nextEp(S.me, m), w = epsOf(S.me, m.id);
+  return `<h3>Episodes</h3>
+    <div class="small">${n ? `${n} of ${all} watched` : `${word(all, "episode", "episodes")} aired`}${nx ? ` · next: ${SE(...nx)}` : " · all caught up ✓"}${m.next ? ` · new episode ${esc(niceDate(m.next.d))}` : ""}</div>
+    <div class="meter"><div style="width:${all ? n / all * 100 : 0}%"></div></div>
+    <div class="row">${nx ? `<button class="primary" id="epNext">✓ Watched ${SE(...nx)}</button>` : ""}
+      ${n < all ? `<button class="ghost" id="epAll">Mark all watched</button>` : ""}${n ? `<button class="ghost" id="epNone">Clear episodes</button>` : ""}</div>
+    <div class="seg" id="epMode"><button data-m="one" aria-pressed="${!tapUpTo}">Tap: one episode</button><button data-m="upto" aria-pressed="${tapUpTo}">Tap: everything up to it</button></div>
+    <div class="seasons">${m.se.map(([sn, max]) => {
+      const got = [...(w.get(sn) || [])].filter(e => e <= max).length;
+      return `<details class="season" data-s="${sn}" ${openSeasons.has(sn) ? "open" : ""}>
+        <summary><b>Season ${sn}</b><span class="small">${got}/${max}${got === max ? " ✓" : ""}</span></summary>
+        <div class="eps" data-s="${sn}">${openSeasons.has(sn) ? epButtons(m, sn, max) : ""}</div>
+        <div class="row"><button class="ghost" data-sall="${sn}" ${got === max ? "disabled" : ""}>✓ Whole season</button><button class="ghost" data-snone="${sn}" ${got ? "" : "disabled"}>Clear season</button></div>
+      </details>`;
+    }).join("")}</div>`;
+}
+function epButtons(m, sn, max) {
+  const w = epsOf(S.me, m.id).get(sn) || new Set();
+  return fullSeason(max).map(e => `<button data-e="${e}" aria-pressed="${w.has(e)}" aria-label="Season ${sn} episode ${e}">${e}</button>`).join("");
+}
+function bindEps(m) {
+  const box = $("epsBox"), cur = sn => [...(epsOf(S.me, m.id).get(sn) || [])];
+  const redo = () => openSheet(m.id);
+  box.querySelectorAll("details.season").forEach(d => d.addEventListener("toggle", () => {
+    const sn = +d.dataset.s, max = m.se.find(x => x[0] === sn)[1];
+    if (d.open) { openSeasons.add(sn); const g = d.querySelector(".eps"); if (!g.innerHTML) g.innerHTML = epButtons(m, sn, max); }
+    else openSeasons.delete(sn);
+  }));
+  $("epNext") && ($("epNext").onclick = () => { const nx = markNext(m); if (nx) openSeasons.add(nx[0]); redo(); });
+  $("epAll") && ($("epAll").onclick = () => { saveEps(m, Object.fromEntries(m.se.map(([sn, max]) => [sn, fullSeason(max)]))); redo(); });
+  $("epNone") && ($("epNone").onclick = () => {
+    if (!confirm(`Clear all the episodes you marked in ${m.t}?`)) return;
+    saveEps(m, Object.fromEntries([...epsOf(S.me, m.id).keys()].map(k => [k, []]))); redo();
+  });
+  $("epMode").onclick = e => { const b = e.target.closest("button"); if (!b) return; tapUpTo = b.dataset.m === "upto"; redo(); };
+  box.querySelector(".seasons").onclick = e => {
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.sall) { const sn = +b.dataset.sall; saveEps(m, { [sn]: fullSeason(m.se.find(x => x[0] === sn)[1]) }); return redo(); }
+    if (b.dataset.snone) { saveEps(m, { [+b.dataset.snone]: [] }); return redo(); }
+    if (!b.dataset.e) return;
+    const sn = +b.closest(".eps").dataset.s, ep = +b.dataset.e, have = new Set(cur(sn));
+    if (tapUpTo) {
+      // every earlier season in full, and this season up to the tapped episode
+      const out = {};
+      for (const [s2, max] of m.se) { if (s2 === sn) break; if (cur(s2).filter(x => x <= max).length < max) out[s2] = fullSeason(max); }
+      out[sn] = [...new Set([...have, ...fullSeason(ep)])];
+      saveEps(m, out);
+    } else {
+      have.has(ep) ? have.delete(ep) : have.add(ep);
+      saveEps(m, { [sn]: [...have] });
+    }
+    redo();
+  };
+}
 $("sheet").addEventListener("click", e => { if (e.target === $("sheet")) $("sheet").close(); });
 
 function watchedSheet(id, defaultPeople) {
@@ -534,6 +708,7 @@ function stats(p) {
     rated: rated.length,
     avg: rated.length ? (rated.reduce((a, x) => a + x.r, 0) / rated.length).toFixed(1) : null,
     nights: S.log.filter(l => l.people.includes(p.id)).length,
+    eps: (S.eps || []).filter(x => x.p === p.id).reduce((a, x) => a + x.e.length, 0),
     top: Object.entries(g).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c]) => G[c]),
     favs: rated.filter(x => x.r >= 9).sort((a, b) => b.r - a.r).slice(0, 6).map(x => BY.get(x.m)).filter(Boolean)
   };
@@ -546,7 +721,7 @@ function profileCard(p) {
       <div><h2>${esc(p.name)}</h2>${pr.about ? `<div class="small">${esc(pr.about)}</div>` : ""}</div></div>
     <div class="statrow">
       <span><b>${st.seen}</b> seen</span><span><b>${st.want}</b> on watchlist</span>
-      <span><b>${st.rated}</b> rated${st.avg ? ` · avg ${st.avg}` : ""}</span><span><b>${st.nights}</b> movie nights</span></div>
+      <span><b>${st.rated}</b> rated${st.avg ? ` · avg ${st.avg}` : ""}</span><span><b>${st.nights}</b> movie nights</span>${st.eps ? `<span><b>${st.eps}</b> episodes</span>` : ""}</div>
     ${line("Top genres:", esc(st.top.join(", ")))}
     ${line("Loves:", esc((pr.love || []).map(c => G[c]).join(", ")))}
     ${line("Usually skips:", esc((pr.dislike || []).map(c => G[c]).join(", ")))}
@@ -830,8 +1005,12 @@ setInterval(() => { if (S && document.visibilityState === "visible" && !$("sheet
 
 (async () => {
   try {
-    const cat = await (await fetch("data/movies.json")).json();
-    G = cat.genres; MOVIES = cat.movies; BY = new Map(MOVIES.map(m => [m.id, m]));
+    const [cat, tv] = await Promise.all([
+      fetch("data/movies.json").then(r => r.json()),
+      fetch("data/series.json").then(r => r.json()).catch(() => ({ series: [] }))   // the app still works without series
+    ]);
+    G = cat.genres; MOVIES = cat.movies; SERIES = tv.series || [];
+    BY = new Map([...MOVIES, ...SERIES].map(m => [m.id, m]));
   } catch (e) { $("view").innerHTML = `<p class="err">Couldn't load the movie list.</p>`; return; }
   await refresh();
 })();

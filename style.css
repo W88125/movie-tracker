@@ -34,7 +34,7 @@ label{display:flex;flex-direction:column;gap:4px;font-weight:500}
 .pin{letter-spacing:.5em;font-size:24px;text-align:center;width:8em}
 
 /* swipe deck */
-#deck{position:relative;height:clamp(340px,calc(100svh - 370px - env(safe-area-inset-bottom,0px)),560px)}
+#deck{position:relative;height:clamp(320px,calc(100svh - 430px - env(safe-area-inset-bottom,0px)),560px)}
 .card{position:absolute;inset:0;border-radius:22px;padding:20px;display:flex;flex-direction:column;justify-content:flex-end;overflow:hidden;box-shadow:0 8px 20px #0007;touch-action:none;user-select:none;transition:transform .25s ease;background:var(--bg3)}
 .card.drag{transition:none}
 .card.under{transform:scale(.96) translateY(8px);filter:brightness(.7)}
@@ -158,3 +158,27 @@ label.check input{margin-top:2px;width:18px;height:18px;min-height:0;flex:none;p
 .sheetFoot{position:sticky;bottom:0;margin:4px -18px -18px;padding:12px 18px calc(14px + env(safe-area-inset-bottom,0px));background:var(--bg2);border-top:1px solid #ffffff14;display:flex;align-items:center;justify-content:space-between;gap:12px}
 .sheetFoot .primary{min-width:140px}
 .sheetTop h2{overflow-wrap:anywhere;hyphens:auto;font-size:clamp(26px,7.5vw,32px)}
+
+/* movies / series switch */
+.seg.kind{grid-template-columns:1fr 1fr}
+.seg.kind button{min-height:36px;padding:4px 10px;font-weight:600}
+/* continue watching (Tonight) */
+.cont .items li{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center}
+.cont .items li button[data-id]{grid-template-columns:44px 1fr}
+.cont .items li button.epnext{width:auto;display:block;min-height:44px;padding:0 14px;white-space:nowrap;background:var(--seen);color:#1a0a00;font-weight:700;text-align:center}
+/* episodes in a series sheet */
+.season{background:#ffffff0b;border-radius:14px;padding:0 12px}
+.season+.season{margin-top:6px}
+.season summary{display:flex;justify-content:space-between;align-items:center;min-height:48px;cursor:pointer;list-style:none}
+.season summary::-webkit-details-marker{display:none}
+.season summary::after{content:"▾";margin-left:8px;opacity:.6;transition:transform .2s}
+.season[open] summary::after{transform:rotate(180deg)}
+.season summary .small{margin-left:auto}
+.season[open]{padding-bottom:12px}
+.season .row{margin-top:10px}
+.eps{display:grid;grid-template-columns:repeat(auto-fill,minmax(42px,1fr));gap:6px}
+.eps button{min-height:40px;padding:0;font-weight:600;font-variant-numeric:tabular-nums}
+.eps button[aria-pressed=true]{background:var(--seen);color:#1a0a00}
+#epMode{grid-template-columns:1fr 1fr}
+#epMode button{font-size:14px}
+#epsBox{display:flex;flex-direction:column;gap:10px}

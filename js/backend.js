@@ -38,6 +38,8 @@ function remote(C) {
     },
     mark: (movie, o) => rpc("mt_mark", { p_movie: movie, p_status: o.s ?? null, p_rating: o.r ?? null, p_want: o.w ?? null, p_note: o.n ?? null, p_clear: !!o.clear, p_keep: o.keep !== false }),
     markMany: list => rpc("mt_mark_many", { p_marks: list }),
+    // TV episodes: { "1": [1,2,3], "2": [] } replaces those seasons for me
+    setEps: (show, seasons) => rpc("mt_set_eps", { p_show: show, p_seasons: seasons }),
     setPrefs: (avoid, minRt, minVote) => rpc("mt_set_prefs", { p_avoid: avoid, p_min_rt: minRt, p_min_vote: minVote }),
     setProfile: prefs => rpc("mt_set_profile", { p_prefs: prefs }),
     async rename(name) { checked(await rpc("mt_rename", { p_name: name })); },
@@ -78,8 +80,13 @@ function demo() {
     db = { me: null, people: [a, b, c], groups: [home, work], marks: [
       { p: a.id, m: "the-creator-2023", s: "seen", r: 9 }, { p: a.id, m: "arrival-2016", s: "seen", r: 8 },
       { p: b.id, m: "arrival-2016", s: "seen", r: 9 }, { p: b.id, m: "wicked-2024", s: "unseen", w: true },
-      { p: c.id, m: "john-wick-2014", s: "seen", r: 8 }
-    ], log: [] };
+      { p: c.id, m: "john-wick-2014", s: "seen", r: 8 },
+      { p: a.id, m: "tv-the-last-of-us-2023", s: "seen", r: 9 }, { p: b.id, m: "tv-the-last-of-us-2023", s: "seen" },
+      { p: b.id, m: "tv-lupin-2021", s: "unseen", w: true }
+    ], log: [], eps: [
+      { p: a.id, m: "tv-the-last-of-us-2023", s: 1, e: [1, 2, 3, 4, 5, 6, 7, 8, 9] }, { p: a.id, m: "tv-the-last-of-us-2023", s: 2, e: [1, 2] },
+      { p: b.id, m: "tv-the-last-of-us-2023", s: 1, e: [1, 2, 3, 4] }
+    ] };
   }
   const save = () => localStorage.setItem(KEY, JSON.stringify(db));
   const meId = () => { if (!db.me) throw new Error("not_joined"); return db.me; };
@@ -126,13 +133,24 @@ function demo() {
         people: db.people.filter(p => c.has(p.id)).map(({ pin, ...p }) => p),
         groups: db.groups.filter(g => g.members.some(m => m.id === db.me)).map(g => ({ ...g, admin: g.members.find(m => m.id === db.me).admin })),
         marks: db.marks.filter(x => c.has(x.p)),
-        log: db.log.filter(l => l.people.some(p => c.has(p))).map(l => ({ ...l, people: l.people.filter(p => c.has(p)) }))
+        log: db.log.filter(l => l.people.some(p => c.has(p))).map(l => ({ ...l, people: l.people.filter(p => c.has(p)) })),
+        eps: (db.eps || []).filter(x => c.has(x.p))
       })));
     },
     async mark(m, o) {
       const me = meId();
       if (o.clear) db.marks = db.marks.filter(x => !(x.p === me && x.m === m));
       else upsert(me, m, o, o.keep !== false);
+      save(); return wait();
+    },
+    async setEps(show, seasons) {
+      const me = meId(); db.eps = db.eps || [];
+      if (!/^tv-[a-z0-9-]{1,120}$/.test(show)) throw new Error("bad_input");
+      for (const [k, v] of Object.entries(seasons)) {
+        const s = +k, e = [...new Set(v.map(Number).filter(n => n >= 1 && n <= 5000))].sort((a, b) => a - b);
+        db.eps = db.eps.filter(x => !(x.p === me && x.m === show && x.s === s));
+        if (e.length) db.eps.push({ p: me, m: show, s, e });
+      }
       save(); return wait();
     },
     async markMany(list) { const me = meId(); list.forEach(x => upsert(me, x.m, { s: x.s, r: x.r ?? null })); save(); return wait(list.length); },
