@@ -303,7 +303,7 @@ function bindSortBar(root) {
 function genreChips(counter, lead = "") {
   return `<div class="scroll" id="genres" aria-label="Filter by genre">${lead}<button data-g="" aria-pressed="${!gsel.length}">All genres</button>${
     // only genres this catalog has (series have no Horror or Musical, for example)
-    Object.entries(G).filter(([c]) => gsel.includes(c) || pool().some(m => m.g.includes(c))).map(([c, n]) => `<button data-g="${c}" aria-pressed="${gsel.includes(c)}">${esc(n)}${counter ? ` <span class="small">${counter(c)}</span>` : ""}</button>`).join("")}</div>`;
+    Object.entries(G).filter(([c]) => gsel.includes(c) || pool().some(m => m.g.includes(c))).sort(([a], [b]) => gsel.includes(b) - gsel.includes(a)).map(([c, n]) => `<button data-g="${c}" aria-pressed="${gsel.includes(c)}">${esc(n)}${counter ? ` <span class="small">${counter(c)}</span>` : ""}</button>`).join("")}</div>`;
 }
 function bindGenres() {
   $("genres").onclick = e => {
@@ -333,7 +333,8 @@ function renderSwipe() {
   $("view").innerHTML = `${kindSwitch()}${genreChips(left, sortChip())}
     <div class="meterrow"><div class="meter"><div style="width:${all.length ? done / all.length * 100 : 0}%"></div></div><span class="small">${done} of ${all.length} sorted</span></div>
     <div id="deck">${q.length ? (q[1] ? card(q[1], true) : "") + card(q[0]) :
-      `<div class="empty"><h2>All sorted here!</h2><p class="small">Pick another genre, or open Tonight to find something nobody has seen.</p></div>`}</div>
+      !all.length && (gsel.length || fRate || fVotes) ? `<div class="empty"><h2>Nothing matches</h2><p class="small">${gsel.length ? `No ${kind === "tv" ? "series" : "movie"} is ${esc(gsel.map(c => G[c]).join(" + "))}${fRate || fVotes ? " with this rating and vote filter" : ""}.` : "No title passes this rating and vote filter."}</p><button class="primary" id="clearFilters">Show everything</button></div>`
+      : `<div class="empty"><h2>All sorted here!</h2><p class="small">Pick another genre, or open Tonight to find something nobody has seen.</p></div>`}</div>
     <div class="acts">
       <button class="b-no" data-a="unseen">← Not seen</button>
       <button class="b-undo" data-a="undo" ${hist.length ? "" : "disabled"} aria-label="Undo last swipe">↶</button>
@@ -346,6 +347,11 @@ function renderSwipe() {
     </div>
     <p class="small keyhint" style="margin:0">Keys: → seen, ← not seen, ↓ not sure, ↑ not interested, W want, Backspace undo.</p>`;
   bindGenres(); bindKind();
+  if ($("clearFilters")) $("clearFilters").onclick = () => {
+    gsel = []; fRate = fVotes = 0;
+    localStorage.setItem("mt.genres", "[]"); localStorage.setItem("mt.minrate", "0"); localStorage.setItem("mt.minvotes", "0");
+    render();
+  };
   if (!q.length) document.querySelectorAll(".acts button:not(.b-undo)").forEach(b => b.disabled = true);
   document.querySelectorAll(".acts").forEach(r => r.onclick = e => { const b = e.target.closest("button"); if (b) act(b.dataset.a); });
   // long titles or summaries, or a short screen: give things up until the card fits its frame
@@ -1091,6 +1097,7 @@ setInterval(() => { if (S && document.visibilityState === "visible" && !$("sheet
       G = Object.fromEntries(Object.entries(G).map(([c, n]) => [c, GENRES_FR[c] || n]));
     }
     BY = new Map([...MOVIES, ...SERIES].map(m => [m.id, m]));
+    gsel = gsel.filter(c => c in G); localStorage.setItem("mt.genres", JSON.stringify(gsel));
   } catch (e) { $("view").innerHTML = `<p class="err">Couldn't load the movie list.</p>`; return; }
   await refresh();
 })();

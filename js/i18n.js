@@ -41,6 +41,7 @@ const D = {
   // swipe
   "Swipe right: seen. Left: not seen.": "À droite : vu. À gauche : pas vu.", "→ seen, even partly · ← not seen": "→ vu, même en partie · ← pas vu",
   "All sorted here!": "Tout est trié ici !", "Pick another genre, or open Tonight to find something nobody has seen.": "Choisissez un autre genre, ou ouvrez Ce soir pour trouver ce que personne n'a vu.",
+  "Nothing matches": "Aucun résultat", "Show everything": "Tout afficher", "No title passes this rating and vote filter.": "Aucun titre ne passe ce filtre de note et de votes.",
   "← Not seen": "← Pas vu", "🤔 Not sure": "🤔 Pas sûr", "🚫 Not interested": "🚫 Pas intéressé", "Not interested": "Pas intéressé", "♥ Want": "♥ Envie", "Seen →": "Vu →", "Seen": "Vu", "Not seen": "Pas vu", "Not sure": "Pas sûr",
   "Undo last swipe": "Annuler", "Add to my watchlist": "Ajouter à mes envies",
   "Keys: → seen, ← not seen, ↓ not sure, ↑ not interested, W want, Backspace undo.": "Touches : → vu, ← pas vu, ↓ pas sûr, ↑ pas intéressé, W envie, Retour arrière annuler.",
@@ -178,6 +179,7 @@ const P = [
   [/^(Add it to your Home Screen|Install Movie night): full screen, its own icon, works offline\.$/, (m, k) => `${k.startsWith("Add") ? "Ajoutez-la à l'écran d'accueil" : "Installez Movie night"} : plein écran, sa propre icône, marche hors connexion.`],
   [/^Details for (.+)$/, "Détails : $1"],
   [/^Seen$/, "Vu"],
+  [/^No (movie|series) is (.+?)( with this rating and vote filter)?\.$/, (m, k, g, f) => `Aucun${k === "movie" ? " film" : "e série"} n'est ${g}${f ? " avec ce filtre de note et de votes" : ""}.`],
   [/^Won't suggest (.+) when you're watching$/, "$1 ne vous sera plus proposé"],
   // "🍿 Me", "🍿 Me ✓ 8/10", list rows "22 déc. 2026 · Me, Sam"
   [/^((?:\S+ )?)Me((?: [✓✗?♥★\d/ ]*)?)$/u, "$1Moi$2"],
