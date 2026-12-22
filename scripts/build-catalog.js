@@ -4,6 +4,7 @@
 // Answers are cached in scripts/.cache, so re-running only asks TMDB about new movies.
 // To add a movie: add it to data/source-list.json and run this again. If TMDB picks the
 // wrong film, put the right TMDB id in the movie's "tmdb" field.
+// Films whose original language is French also get the "French" genre (Z). scripts/add-french.js adds more.
 const fs = require("fs"), path = require("path");
 const root = path.join(__dirname, "..");
 const KEY = fs.readFileSync(path.join(root, ".tmdb-key"), "ascii").trim();
@@ -40,12 +41,12 @@ async function findId(t, y) {
 
 async function details(id) {
   const f = path.join(cacheDir, id + ".json");
-  if (fs.existsSync(f)) return JSON.parse(fs.readFileSync(f, "utf8"));
+  if (fs.existsSync(f)) { const c = JSON.parse(fs.readFileSync(f, "utf8")); if (c.lang) return c; } // older cache entries lack the language
   const d = await api("/movie/" + id, { append_to_response: "videos,credits" });
   const vids = (d.videos?.results || []).filter(v => v.site === "YouTube");
   const tr = vids.find(v => v.type === "Trailer" && v.official) || vids.find(v => v.type === "Trailer") || vids.find(v => v.type === "Teaser");
   const keep = {
-    tmdb: d.id, title: d.title, date: d.release_date, poster: d.poster_path, backdrop: d.backdrop_path,
+    tmdb: d.id, title: d.title, lang: d.original_language || null, date: d.release_date, poster: d.poster_path, backdrop: d.backdrop_path,
     yt: tr?.key || null, vote: d.vote_count >= 20 ? Math.round(d.vote_average * 10) / 10 : null,
     votes: d.vote_count, runtime: d.runtime || null,
     cast: (d.credits?.cast || []).slice(0, 8).map(c => c.name),
@@ -65,13 +66,13 @@ async function details(id) {
       try {
         const tid = m.tmdb || await findId(m.t, m.y);
         const d = tid ? await details(tid) : {};
-        out[i] = { id, t: m.t, y: m.y, g: m.g, p: m.p, rt: m.rt || null, tmdb: d.tmdb || null, date: d.date || null, poster: d.poster || null,
+        out[i] = { id, t: m.t, y: m.y, g: m.g + (d.lang === "fr" && !m.g.includes("Z") ? "Z" : ""), p: m.p, rt: m.rt || null, tmdb: d.tmdb || null, date: d.date || null, poster: d.poster || null,
           yt: d.yt || null, vote: d.vote ?? null, runtime: d.runtime || null, cast: d.cast || [], dir: d.director || [] };
         if (!tid) console.log("NOT FOUND:", m.t, m.y);
       } catch (e) { console.log("ERROR:", m.t, e.message); if (/401/.test(e.message)) process.exit(1); out[i] = { id, t: m.t, y: m.y, g: m.g, p: m.p, rt: m.rt || null, cast: [], dir: [] }; }
     }
   }));
-  const json = '{"genres":' + JSON.stringify(src.genres) + ',\n"movies":[\n' + out.map(o => JSON.stringify(o)).join(",\n") + "\n]}\n";
+  const json = '{"genres":' + JSON.stringify({ Z: "French", ...src.genres }) + ',\n"movies":[\n' + out.map(o => JSON.stringify(o)).join(",\n") + "\n]}\n";
   fs.writeFileSync(path.join(root, "data/movies.json"), json);
   console.log("movies:", out.length, "posters:", out.filter(o => o.poster).length, "trailers:", out.filter(o => o.yt).length, "size:", Math.round(json.length / 1024) + " KB");
 })();
