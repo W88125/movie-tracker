@@ -1,0 +1,15 @@
+{
+  "name": "Movie night",
+  "short_name": "Movies",
+  "description": "Swipe what you've seen, keep a watchlist and ratings, and pick tonight's movie together.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1a0c14",
+  "theme_color": "#1a0c14",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

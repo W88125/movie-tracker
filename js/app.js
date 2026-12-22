@@ -1,0 +1,509 @@
+import { makeBackend } from "./backend.js";
+
+const C = window.MT_CONFIG || {};
+let B;
+try { B = makeBackend(C); } catch (e) { document.getElementById("view").innerHTML = `<p class="err">${e.message}</p>`; throw e; }
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const IMG = (p, w = "w342") => p ? `https://image.tmdb.org/t/p/${w}${p}` : "";
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const ERR = {
+  bad_code: "That household code isn't right.", too_many: "Too many wrong codes. Try again in an hour.",
+  bad_pin: "Wrong PIN.", pin_locked: "Too many wrong PINs. Wait 15 minutes.", pin_format: "The PIN is 4 digits.",
+  name_required: "Type your name.", name_taken: "That name is already taken.", not_allowed: "That isn't allowed.",
+  not_joined: "You were signed out. Sign in again."
+};
+const msg = e => ERR[e?.message] || e?.message || String(e);
+
+let G = {}, MOVIES = [], BY = new Map();
+let S = null;                 // { me, people, marks, log }
+let MK = new Map();           // "person|movie" -> mark
+let view = localStorage.getItem("mt.view") || "tonight";
+let gsel = JSON.parse(localStorage.getItem("mt.genres") || "[]");
+let hist = [];                // swipe undo stack
+let watchers = null;          // people chosen on Tonight (null = everyone)
+let notTonight = new Set();
+let listSeg = "want", query = "", shown = 3, jitter = 0;
+
+/* ------------------------------ data helpers ------------------------------ */
+const mark = (p, m) => MK.get(p + "|" + m);
+const status = (p, m) => mark(p, m)?.s || null;
+const person = id => S.people.find(p => p.id === id);
+const others = () => S.people.filter(p => p.id !== S.me);
+function index() { MK = new Map(S.marks.map(x => [x.p + "|" + x.m, x])); }
+function localMark(m, o) {
+  const k = S.me + "|" + m;
+  let x = MK.get(k);
+  if (o.clear) { S.marks = S.marks.filter(y => y !== x); MK.delete(k); return; }
+  if (!x) { x = { p: S.me, m, s: null, r: null, w: false, n: null }; S.marks.push(x); MK.set(k, x); }
+  const keep = o.keep !== false;
+  if ("s" in o && (o.s !== null || !keep)) x.s = o.s;
+  if ("r" in o && (o.r !== null || !keep)) x.r = o.r;
+  if ("w" in o && o.w !== null) x.w = o.w;
+  if ("n" in o && o.n !== null) x.n = o.n || null;
+}
+async function save(m, o) {
+  localMark(m, o);
+  try { await B.mark(m, o); }
+  catch (e) { toast("Not saved: " + msg(e)); await refresh(); }
+}
+async function refresh() {
+  try { S = await B.state(); } catch (e) { toast(msg(e)); return; }
+  if (S) index();
+  render();
+}
+
+/* ------------------------------ rendering ------------------------------ */
+function render() {
+  $("mode").textContent = B.kind === "demo" ? " Demo mode: data stays in this browser." : "";
+  if (!S) { $("tabs").hidden = true; $("who").textContent = ""; return renderSignIn(); }
+  $("tabs").hidden = false;
+  $("who").textContent = person(S.me)?.name || "";
+  for (const b of $("tabs").querySelectorAll("button")) b.setAttribute("aria-pressed", b.dataset.v === view);
+  ({ tonight: renderTonight, swipe: renderSwipe, lists: renderLists, me: renderMe }[view] || renderTonight)();
+}
+
+/* ---------- sign in ---------- */
+let signin = { step: "code", code: sessionStorage.getItem("mt.code") || "", people: [], person: null, name: "" };
+function renderSignIn() {
+  const v = $("view");
+  if (signin.step === "code") {
+    v.innerHTML = `<form class="panel" id="f">
+      <h2>Welcome</h2>
+      <p class="small" style="margin:0">Type the household code to open your movie tracker.${B.kind === "demo" ? " In demo mode the code is <b>demo</b>." : ""}</p>
+      <label>Household code<input id="code" autocomplete="off" autocapitalize="off" value="${esc(signin.code)}" required></label>
+      <p class="err" id="e"></p>
+      <button class="primary">Continue</button></form>`;
+    $("f").onsubmit = async e => {
+      e.preventDefault(); $("e").textContent = "";
+      signin.code = $("code").value.trim();
+      try { signin.people = await B.names(signin.code); sessionStorage.setItem("mt.code", signin.code); signin.step = "who"; render(); }
+      catch (err) { $("e").textContent = msg(err); }
+    };
+    return;
+  }
+  if (signin.step === "who") {
+    v.innerHTML = `<div class="panel"><h2>Who are you?</h2>
+      <div class="names">${signin.people.map(p => `<button data-id="${p.id}">${esc(p.name)}</button>`).join("")}</div>
+      <form id="nf" class="row"><input id="nn" placeholder="New name" maxlength="40" style="flex:1"><button class="ghost">I'm new</button></form>
+      <button class="ghost" id="back">Back</button></div>`;
+    v.querySelectorAll(".names button").forEach(b => b.onclick = () => { signin.person = signin.people.find(p => p.id === b.dataset.id); signin.name = ""; signin.step = "pin"; render(); });
+    $("nf").onsubmit = e => { e.preventDefault(); const n = $("nn").value.trim(); if (!n) return; signin.person = null; signin.name = n; signin.step = "pin"; render(); };
+    $("back").onclick = () => { signin.step = "code"; render(); };
+    return;
+  }
+  const first = !signin.person || !signin.person.has_pin;
+  v.innerHTML = `<form class="panel" id="f"><h2>${esc(signin.person?.name || signin.name)}</h2>
+    <label>${first ? "Choose a 4-digit PIN. You'll use it on each new phone or computer." : "Your PIN"}
+      <input id="pin" class="pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" required></label>
+    <p class="err" id="e"></p>
+    <div class="row"><button class="primary">Sign in</button><button type="button" class="ghost" id="back">Back</button></div></form>`;
+  $("pin").focus();
+  $("back").onclick = () => { signin.step = "who"; render(); };
+  $("f").onsubmit = async e => {
+    e.preventDefault(); $("e").textContent = "";
+    try { await B.join(signin.code, signin.person?.id, signin.name, $("pin").value); sessionStorage.removeItem("mt.code"); signin.step = "code"; await refresh(); }
+    catch (err) { $("e").textContent = msg(err); }
+  };
+}
+
+/* ---------- shared bits ---------- */
+const genreTags = m => [...m.g].map(c => `<span class="tag">${esc(G[c])}</span>`).join("");
+const scores = m => [m.rt ? `RT ${m.rt}%` : "", m.vote ? `TMDB ${m.vote}/10` : "", m.runtime ? `${Math.floor(m.runtime / 60)}h${String(m.runtime % 60).padStart(2, "0")}` : ""].filter(Boolean).join(" · ");
+const trailer = m => m.yt ? "https://www.youtube.com/watch?v=" + m.yt : "https://www.youtube.com/results?search_query=" + encodeURIComponent(`${m.t} ${m.y} official trailer`);
+const inGenres = m => !gsel.length || [...m.g].some(c => gsel.includes(c));
+function genreChips(counter) {
+  return `<div class="scroll" id="genres" aria-label="Filter by genre"><button data-g="" aria-pressed="${!gsel.length}">All genres</button>${
+    Object.entries(G).map(([c, n]) => `<button data-g="${c}" aria-pressed="${gsel.includes(c)}">${esc(n)}${counter ? ` <span class="small">${counter(c)}</span>` : ""}</button>`).join("")}</div>`;
+}
+function bindGenres() {
+  $("genres").onclick = e => {
+    const b = e.target.closest("button"); if (!b) return;
+    const c = b.dataset.g;
+    gsel = !c ? [] : gsel.includes(c) ? gsel.filter(x => x !== c) : [...gsel, c];
+    localStorage.setItem("mt.genres", JSON.stringify(gsel)); shown = 3; render();
+  };
+}
+function marksBadges(m) {
+  return S.people.map(p => {
+    const x = mark(p.id, m.id); if (!x) return "";
+    const label = p.id === S.me ? "Me" : p.name;
+    const bits = [x.s === "seen" ? "✓" : x.s === "unseen" ? "✗" : x.s === "skip" ? "?" : "", x.r ? x.r + "/10" : "", x.w ? "♥" : ""].filter(Boolean).join(" ");
+    if (!bits) return "";
+    return `<span class="mk ${x.s === "seen" ? "seen" : x.w ? "want" : x.s === "unseen" ? "unseen" : ""}">${esc(label)} ${bits}</span>`;
+  }).join("");
+}
+
+/* ---------- swipe ---------- */
+const queue = () => MOVIES.filter(m => inGenres(m) && !status(S.me, m.id));
+function renderSwipe() {
+  const pool = MOVIES.filter(inGenres), q = queue(), done = pool.length - q.length;
+  const left = c => MOVIES.filter(m => m.g.includes(c) && !status(S.me, m.id)).length;
+  $("view").innerHTML = `${genreChips(left)}
+    <div class="row" style="justify-content:space-between"><span class="small">${done} of ${pool.length} sorted</span><span class="small">Swipe right: seen. Left: not seen.</span></div>
+    <div class="meter"><div style="width:${pool.length ? done / pool.length * 100 : 0}%"></div></div>
+    <div id="deck">${q.length ? (q[1] ? card(q[1], true) : "") + card(q[0]) :
+      `<div class="empty"><h2>All sorted here!</h2><p class="small">Pick another genre, or open Tonight to find something nobody has seen.</p></div>`}</div>
+    <div class="acts">
+      <button class="b-no" data-a="unseen">← Not seen</button>
+      <button class="b-undo" data-a="undo" ${hist.length ? "" : "disabled"} aria-label="Undo last swipe">↶</button>
+      <button data-a="skip">Skip</button>
+      <button class="b-want" data-a="want" aria-pressed="${!!(q[0] && mark(S.me, q[0].id)?.w)}" ${q.length ? "" : "disabled"} aria-label="Add to my watchlist">♥ Want</button>
+      <button class="b-yes" data-a="seen">Seen →</button>
+    </div>
+    <p class="small" style="margin:0">Keys: → seen, ← not seen, ↓ skip, W want, Backspace undo.</p>`;
+  bindGenres();
+  if (!q.length) document.querySelectorAll(".acts button:not(.b-undo)").forEach(b => b.disabled = true);
+  document.querySelector(".acts").onclick = e => { const b = e.target.closest("button"); if (b) act(b.dataset.a); };
+  const top = document.querySelector(".card:not(.under)");
+  if (top) bindDrag(top);
+}
+function card(m, under) {
+  return `<div class="card${under ? " under" : ""}" data-id="${m.id}">
+    ${m.poster ? `<img class="poster" src="${IMG(m.poster)}" alt="" draggable="false" ${under ? 'loading="lazy"' : ""}>` : ""}
+    <div class="gen">${genreTags(m)}</div>
+    <div class="stamp s">Seen</div><div class="stamp n">Not seen</div>
+    <h2>${esc(m.t)} <span class="y">${m.y}</span></h2><p>${esc(m.p)}</p>
+    <div class="facts">${esc(scores(m))}</div>
+    ${m.cast.length ? `<div class="cast">${esc(m.cast.slice(0, 3).join(", "))}</div>` : ""}
+    <a class="trailer" href="${trailer(m)}" target="_blank" rel="noopener">▶ Trailer</a></div>`;
+}
+function act(a) {
+  if (a === "undo") return undo();
+  const m = queue()[0]; if (!m) return;
+  const prev = mark(S.me, m.id);
+  if (a === "want") {
+    const w = !prev?.w;
+    save(m.id, { w });
+    toast(w ? "Added to your watchlist" : "Removed from your watchlist");
+    return renderSwipe();
+  }
+  hist.push({ m: m.id, prev: prev ? { ...prev } : null });
+  if (hist.length > 50) hist.shift();
+  save(m.id, { s: a, ...(a === "seen" ? { w: false } : {}) });
+  if (a === "seen") offerRating(m);
+  renderSwipe();
+}
+function undo() {
+  const h = hist.pop(); if (!h) return;
+  $("toast").hidden = true;
+  if (!h.prev) save(h.m, { clear: true });
+  else save(h.m, { s: h.prev.s, r: h.prev.r, w: !!h.prev.w, keep: false });
+  renderSwipe();
+}
+function offerRating(m) {
+  toast(`Seen ${m.t}. <button data-rate="${m.id}">Rate it</button>`, true);
+}
+function bindDrag(el) {
+  let x0 = null, dx = 0;
+  const s = el.querySelector(".stamp.s"), n = el.querySelector(".stamp.n");
+  el.addEventListener("pointerdown", e => { if (e.target.closest("a")) return; x0 = e.clientX; dx = 0; el.classList.add("drag"); el.setPointerCapture(e.pointerId); });
+  el.addEventListener("pointermove", e => {
+    if (x0 === null) return; dx = e.clientX - x0;
+    el.style.transform = `translateX(${dx}px) rotate(${dx / 18}deg)`;
+    s.style.opacity = Math.max(0, Math.min(1, dx / 90)); n.style.opacity = Math.max(0, Math.min(1, -dx / 90));
+  });
+  const end = () => {
+    if (x0 === null) return; x0 = null; el.classList.remove("drag");
+    if (Math.abs(dx) > 90) act(dx > 0 ? "seen" : "unseen");
+    else { el.style.transform = ""; s.style.opacity = 0; n.style.opacity = 0; }
+  };
+  el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
+}
+
+/* ---------- tonight ---------- */
+function picks() {
+  const who = (watchers || S.people.map(p => p.id)).map(person).filter(Boolean);
+  const minRt = Math.max(0, ...who.map(p => p.min_rt ?? 50));
+  const minVote = Math.max(0, ...who.map(p => +(p.min_vote ?? 5)));
+  const avoid = new Set(who.flatMap(p => p.avoid || []).map(a => a.toLowerCase()));
+  // genre taste from ratings: 8+ pulls a genre up, 5- pushes it down
+  const taste = {}, loved = [];
+  for (const p of who) for (const x of S.marks) {
+    if (x.p !== p.id || !x.r) continue;
+    const m = BY.get(x.m); if (!m) continue;
+    for (const c of m.g) taste[c] = (taste[c] || 0) + (x.r - 6.5) / 3.5;
+    if (x.r >= 8) loved.push({ m, r: x.r, p });
+  }
+  loved.sort((a, b) => b.r - a.r);
+  const out = [], hidden = { avoid: 0, score: 0 };
+  for (const m of MOVIES) {
+    if (!inGenres(m) || notTonight.has(m.id)) continue;
+    if (m.date && m.date > today()) continue;
+    if (who.some(p => status(p.id, m.id) === "seen")) continue;
+    if (m.cast.some(c => avoid.has(c.toLowerCase()))) { hidden.avoid++; continue; }
+    if ((m.rt != null && m.rt < minRt) || (m.vote != null && m.vote < minVote)) { hidden.score++; continue; }
+    const why = [];
+    let sc = (m.vote ?? 6.3) + (m.rt != null ? (m.rt - 70) / 30 : 0);
+    const wanted = who.filter(p => mark(p.id, m.id)?.w);
+    if (wanted.length) { sc += 1.5 * wanted.length; why.push(`On ${wanted.map(p => p.id === S.me ? "your" : esc(p.name) + "'s").join(" and ")} watchlist`); }
+    const tg = [...m.g].reduce((a, c) => a + (taste[c] || 0), 0);
+    sc += Math.max(-2, Math.min(2.5, tg * .5));
+    const like = loved.find(l => l.m.id !== m.id && [...l.m.g].some(c => m.g.includes(c)));
+    if (like && tg > 0) why.push(`${like.p.id === S.me ? "You" : esc(like.p.name)} rated ${esc(like.m.t)} ${like.r}/10`);
+    const age = new Date().getFullYear() - m.y;
+    sc += age <= 1 ? 1 : age <= 4 ? .6 : age <= 10 ? 0 : -.6;
+    if (age <= 1) why.push("New this year");
+    if (m.vote >= 7.5 || m.rt >= 90) why.push("Very well rated");
+    const notSeenBy = who.filter(p => status(p.id, m.id) === "unseen").length;
+    if (notSeenBy === who.length && who.length > 1) why.push("Nobody here has seen it");
+    if (jitter) sc += (Math.sin(jitter * 997 + m.id.length * 31 + m.y) + 1) * 1.2;
+    out.push({ m, sc, why });
+  }
+  out.sort((a, b) => b.sc - a.sc);
+  return { out, hidden, who, minRt, minVote };
+}
+function renderTonight() {
+  const { out, hidden, who, minRt, minVote } = picks();
+  const ids = who.map(p => p.id);
+  $("view").innerHTML = `<div class="panel" style="gap:8px">
+      <h2>What should we watch?</h2>
+      <div class="row" id="watchers"><span class="small">Watching:</span>${S.people.map(p =>
+        `<button data-p="${p.id}" aria-pressed="${ids.includes(p.id)}">${esc(p.id === S.me ? "Me" : p.name)}</button>`).join("")}</div>
+      ${genreChips()}
+      <p class="small" style="margin:0">Only films nobody watching has seen, with RT ${minRt}%+ and TMDB ${minVote}+ (${(minVote / 2).toFixed(1).replace(".0", "")}/5) when known.
+      ${hidden.avoid ? ` ${hidden.avoid} hidden for actors someone avoids.` : ""}</p>
+    </div>
+    <div id="picks" style="display:flex;flex-direction:column;gap:10px">${out.slice(0, shown).map((x, i) => bigCard(x, i)).join("") ||
+      `<div class="panel"><p style="margin:0">Nothing left with these filters. Try all genres, or swipe more movies.</p></div>`}</div>
+    <div class="row">${out.length > shown ? `<button id="more">More ideas</button>` : ""}<button id="shuffle" class="ghost">Shuffle</button>
+      ${notTonight.size ? `<button id="reset" class="ghost">Bring back ${notTonight.size} skipped</button>` : ""}</div>`;
+  bindGenres();
+  $("watchers").onclick = e => {
+    const b = e.target.closest("button"); if (!b) return;
+    const set = new Set(ids); set.has(b.dataset.p) ? set.delete(b.dataset.p) : set.add(b.dataset.p);
+    watchers = set.size ? [...set] : null; shown = 3; renderTonight();
+  };
+  $("more") && ($("more").onclick = () => { shown += 5; renderTonight(); });
+  $("shuffle").onclick = () => { jitter = Math.random() * 1000 + 1; shown = 3; renderTonight(); };
+  $("reset") && ($("reset").onclick = () => { notTonight.clear(); renderTonight(); });
+  $("picks").onclick = e => {
+    const b = e.target.closest("button[data-a]"); if (!b) return;
+    const id = b.dataset.id, m = BY.get(id);
+    if (b.dataset.a === "open") openSheet(id);
+    if (b.dataset.a === "skip") { notTonight.add(id); renderTonight(); }
+    if (b.dataset.a === "seen") { save(id, { s: "seen", w: false }); toast(`Marked ${esc(m.t)} as seen by you`); renderTonight(); }
+    if (b.dataset.a === "watched") watchedSheet(id, ids);
+  };
+}
+function bigCard({ m, why }, i) {
+  return `<article class="big">
+    <button data-a="open" data-id="${m.id}" style="padding:0;border-radius:12px;background:none" aria-label="Details for ${esc(m.t)}"><img src="${IMG(m.poster)}" alt="" loading="lazy"></button>
+    <div class="body">
+      <span class="rank">#${i + 1}</span>
+      <h3>${esc(m.t)} <span class="y">${m.y}</span></h3>
+      <div class="small">${esc([...m.g].map(c => G[c]).join(" · "))}</div>
+      <div style="font-size:15px">${esc(m.p)}</div>
+      <div class="facts">${esc(scores(m))}</div>
+      ${why.length ? `<ul class="why">${why.map(w => `<li>${w}</li>`).join("")}</ul>` : ""}
+    </div>
+      <div class="row acts2">
+        <a class="trailer" href="${trailer(m)}" target="_blank" rel="noopener">▶ Trailer</a>
+        <button class="primary" data-a="watched" data-id="${m.id}">We watched it</button>
+        <button data-a="seen" data-id="${m.id}">I've seen it</button>
+        <button class="ghost" data-a="skip" data-id="${m.id}">Not tonight</button>
+      </div></article>`;
+}
+
+/* ---------- lists ---------- */
+function segments() {
+  const seg = [["want", "Watchlist"], ["none", "Nobody has seen"], ["me", "I've seen"]];
+  for (const p of others()) seg.push(["p:" + p.id, `${p.name} has seen`]);
+  if (S.people.length > 1) seg.push(["all", "Seen by all"]);
+  seg.push(["rated", "Ratings"], ["log", "Movie nights"]);
+  return seg;
+}
+function listFor(seg) {
+  const ppl = S.people.map(p => p.id);
+  const seenBy = m => ppl.filter(p => status(p, m.id) === "seen");
+  const f = {
+    want: m => ppl.some(p => mark(p, m.id)?.w),
+    none: m => !seenBy(m).length && ppl.some(p => status(p, m.id) === "unseen"),
+    me: m => status(S.me, m.id) === "seen",
+    all: m => seenBy(m).length === ppl.length,
+    rated: m => ppl.some(p => mark(p, m.id)?.r)
+  }[seg] || (seg.startsWith("p:") ? (m => status(seg.slice(2), m.id) === "seen") : () => true);
+  let list = MOVIES.filter(f);
+  if (seg === "rated") list.sort((a, b) => Math.max(...ppl.map(p => mark(p, b.id)?.r || 0)) - Math.max(...ppl.map(p => mark(p, a.id)?.r || 0)));
+  return list;
+}
+function renderLists() {
+  const segs = segments();
+  if (!segs.some(s => s[0] === listSeg)) listSeg = "want";
+  const q = query.trim().toLowerCase();
+  let body;
+  if (q) {
+    const hits = MOVIES.filter(m => (m.t + " " + m.y + " " + m.cast.join(" ") + " " + m.dir.join(" ")).toLowerCase().includes(q)).slice(0, 60);
+    body = `<p class="small" style="margin:0">${hits.length} found in the catalog</p>` + rows(hits);
+  } else if (listSeg === "log") {
+    body = S.log.length ? `<ul class="items">${S.log.map(l => {
+      const m = BY.get(l.m); if (!m) return "";
+      return `<li><button data-id="${m.id}"><img class="thumb" src="${IMG(m.poster, "w92")}" alt="" loading="lazy">
+        <span><b>${esc(m.t)}</b><span class="small">${esc(new Date(l.d + "T12:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }))} · ${esc(l.people.map(p => p === S.me ? "Me" : person(p)?.name || "?").join(", "))}</span></span>
+        <span class="marks">${marksBadges(m)}</span></button></li>`;
+    }).join("")}</ul>` : `<p class="small">No movie nights yet. Use “We watched it” on Tonight or on a movie.</p>`;
+  } else {
+    const list = listFor(listSeg);
+    body = `<p class="small" style="margin:0">${list.length} movies</p>` + (list.length ? rows(list) : "");
+  }
+  $("view").innerHTML = `<input id="q" type="search" placeholder="Search titles, actors, directors" value="${esc(query)}" style="width:100%">
+    <div class="scroll" id="segs">${segs.map(([k, n]) => `<button data-s="${k}" aria-pressed="${!q && k === listSeg}">${esc(n)}</button>`).join("")}</div>
+    <div id="list" style="display:flex;flex-direction:column;gap:8px">${body}</div>`;
+  const qi = $("q");
+  qi.oninput = () => { query = qi.value; const pos = qi.selectionStart; renderLists(); const n = $("q"); n.focus(); n.setSelectionRange(pos, pos); };
+  $("segs").onclick = e => { const b = e.target.closest("button"); if (!b) return; listSeg = b.dataset.s; query = ""; renderLists(); };
+  $("list").onclick = e => { const b = e.target.closest("button[data-id]"); if (b) openSheet(b.dataset.id); };
+}
+function rows(list) {
+  return `<ul class="items">${list.map(m => `<li><button data-id="${m.id}">
+    <img class="thumb" src="${IMG(m.poster, "w92")}" alt="" loading="lazy">
+    <span><b>${esc(m.t)}</b><span class="small">${m.y} · ${esc([...m.g].map(c => G[c]).slice(0, 2).join(", "))}</span></span>
+    <span class="marks">${marksBadges(m)}</span></button></li>`).join("")}</ul>`;
+}
+
+/* ---------- movie sheet ---------- */
+function openSheet(id) {
+  const m = BY.get(id); if (!m) return;
+  const x = mark(S.me, id) || {};
+  const rest = others().map(p => { const y = mark(p.id, id); return `<li>${esc(p.name)}: ${y?.s === "seen" ? "seen" : y?.s === "unseen" ? "not seen" : y?.s === "skip" ? "not sure" : "not sorted yet"}${y?.r ? `, ${y.r}/10` : ""}${y?.w ? ", wants to watch" : ""}${y?.n ? ` — “${esc(y.n)}”` : ""}</li>`; }).join("");
+  const nights = S.log.filter(l => l.m === id);
+  $("sheetBody").innerHTML = `
+    <button class="close" id="x" aria-label="Close">✕</button>
+    <div class="sheetTop"><img class="thumb" src="${IMG(m.poster)}" alt="">
+      <div style="display:flex;flex-direction:column;gap:6px"><h2>${esc(m.t)}</h2>
+        <div class="small">${m.y}${m.dir.length ? " · " + esc(m.dir.join(", ")) : ""}</div>
+        <div class="gen row" style="gap:4px">${genreTags(m)}</div>
+        <div class="facts">${esc(scores(m))}</div>
+        <a class="trailer" href="${trailer(m)}" target="_blank" rel="noopener" style="align-self:flex-start">▶ Trailer</a></div></div>
+    <p style="margin:0">${esc(m.p)}</p>
+    ${m.cast.length ? `<p class="small" style="margin:0">With ${esc(m.cast.slice(0, 6).join(", "))}</p>` : ""}
+    <h3>Me</h3>
+    <div class="seg" id="st">${[["seen", "Seen"], ["unseen", "Not seen"], ["skip", "Not sure"]].map(([k, n]) => `<button data-s="${k}" aria-pressed="${x.s === k}">${n}</button>`).join("")}</div>
+    <div><div class="small">My rating</div><div class="rate" id="rate">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<button data-r="${n}" aria-pressed="${x.r === n}">${n}</button>`).join("")}</div></div>
+    <button class="b-want" id="want" aria-pressed="${!!x.w}">♥ ${x.w ? "On my watchlist" : "Add to my watchlist"}</button>
+    <label>Note<textarea id="note" maxlength="300" rows="2" placeholder="Optional">${esc(x.n || "")}</textarea></label>
+    ${rest ? `<h3>Others</h3><ul style="margin:0;padding-left:18px">${rest}</ul>` : ""}
+    ${nights.length ? `<p class="small" style="margin:0">Watched together: ${nights.map(l => esc(l.d)).join(", ")}</p>` : ""}
+    <div class="row"><button class="primary" id="wt">We watched it</button>${x.s || x.r || x.w || x.n ? `<button class="ghost" id="clr">Clear my marks</button>` : ""}</div>`;
+  const d = $("sheet");
+  if (!d.open) d.showModal();
+  $("x").onclick = () => d.close();
+  $("st").onclick = e => { const b = e.target.closest("button"); if (!b) return; const s = x.s === b.dataset.s ? null : b.dataset.s; save(id, { s, keep: false, r: x.r ?? null, ...(s === "seen" ? { w: false } : {}) }); openSheet(id); };
+  $("rate").onclick = e => { const b = e.target.closest("button"); if (!b) return; const r = +b.dataset.r === x.r ? null : +b.dataset.r; save(id, { r, s: x.s ?? (r ? "seen" : null), keep: false }); openSheet(id); };
+  $("want").onclick = () => { save(id, { w: !x.w }); openSheet(id); };
+  $("note").onchange = () => save(id, { n: $("note").value });
+  $("wt").onclick = () => watchedSheet(id, watchers || S.people.map(p => p.id));
+  $("clr") && ($("clr").onclick = () => { save(id, { clear: true }); openSheet(id); });
+}
+d_close();
+function d_close() { $("sheet").addEventListener("close", () => render()); $("sheet").addEventListener("click", e => { if (e.target === $("sheet")) $("sheet").close(); }); }
+
+function watchedSheet(id, defaultPeople) {
+  const m = BY.get(id);
+  $("sheetBody").innerHTML = `<button class="close" id="x" aria-label="Close">✕</button>
+    <h2>We watched ${esc(m.t)}</h2>
+    <div><div class="small">Who watched</div><div class="row" id="wp">${S.people.map(p =>
+      `<button data-p="${p.id}" aria-pressed="${p.id === S.me || defaultPeople.includes(p.id)}" ${p.id === S.me ? "disabled" : ""}>${esc(p.id === S.me ? "Me" : p.name)}</button>`).join("")}</div></div>
+    <label>When<input id="wd" type="date" value="${today()}" max="${today()}"></label>
+    <div><div class="small">My rating (optional)</div><div class="rate" id="rate">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<button data-r="${n}" aria-pressed="false">${n}</button>`).join("")}</div></div>
+    <p class="small" style="margin:0">Marks it as seen for everyone who watched. The others add their own rating.</p>
+    <p class="err" id="e"></p>
+    <button class="primary" id="ok">Save movie night</button>`;
+  const d = $("sheet"); if (!d.open) d.showModal();
+  let r = null;
+  $("x").onclick = () => d.close();
+  $("wp").onclick = e => { const b = e.target.closest("button"); if (!b || b.disabled) return; b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true"); };
+  $("rate").onclick = e => { const b = e.target.closest("button"); if (!b) return; r = +b.dataset.r === r ? null : +b.dataset.r; $("rate").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", +x.dataset.r === r)); };
+  $("ok").onclick = async () => {
+    const ppl = [...$("wp").querySelectorAll("button[aria-pressed=true]")].map(b => b.dataset.p);
+    $("ok").disabled = true;
+    try { await B.watched(id, ppl, $("wd").value || today(), r); d.close(); toast(`Saved. Enjoyed ${esc(m.t)}?`); await refresh(); }
+    catch (err) { $("e").textContent = msg(err); $("ok").disabled = false; }
+  };
+}
+
+/* ---------- me ---------- */
+function renderMe() {
+  const me = person(S.me);
+  const seen = S.marks.filter(x => x.p === S.me && x.s === "seen").length;
+  const sorted = S.marks.filter(x => x.p === S.me && x.s).length;
+  const imported = localStorage.getItem("mt.imported." + S.me);
+  $("view").innerHTML = `
+    <div class="panel"><h2>${esc(me.name)}</h2>
+      <p class="small" style="margin:0">${sorted} movies sorted, ${seen} seen.</p>
+      <form id="rn" class="row"><input id="name" value="${esc(me.name)}" maxlength="40" style="flex:1" aria-label="Name"><button>Rename</button></form></div>
+    <form class="panel" id="prefs"><h3>Tonight's filters</h3>
+      <label>Actors I'd rather skip<textarea id="avoid" rows="2" placeholder="Comma-separated, e.g. Tom Cruise">${esc((me.avoid || []).join(", "))}</textarea></label>
+      <div class="row">
+        <label style="flex:1">Rotten Tomatoes at least<select id="minrt">${[0, 40, 50, 60, 70, 80].map(n => `<option value="${n}" ${n === me.min_rt ? "selected" : ""}>${n ? n + "%" : "Any"}</option>`).join("")}</select></label>
+        <label style="flex:1">TMDB at least<select id="minv">${[0, 5, 5.5, 6, 6.5, 7].map(n => `<option value="${n}" ${n === +me.min_vote ? "selected" : ""}>${n ? n + "/10 (" + n / 2 + "★)" : "Any"}</option>`).join("")}</select></label>
+      </div>
+      <p class="small" style="margin:0">On Tonight, the strictest filters of everyone watching apply.</p>
+      <button class="primary">Save filters</button></form>
+    ${imported ? "" : `<div class="panel"><h3>Bring over the old swipes</h3>
+      <p class="small" style="margin:0">The Movie swipe page had two swipers. Pick which one was you; your marks there are added here (it never removes anything).</p>
+      <div class="row"><button data-imp="p1">I was “Me”</button><button data-imp="p2">I was “Partner”</button><button class="ghost" data-imp="no">Not needed</button></div></div>`}
+    <div class="panel"><h3>Household</h3>
+      <ul class="items">${S.people.map(p => `<li class="row" style="justify-content:space-between;background:#ffffff0b;border-radius:12px;padding:8px 12px">
+        <span>${esc(p.name)}${p.id === S.me ? " (me)" : ""}</span>
+        ${p.id === S.me ? "" : `<button class="ghost" data-pin="${p.id}" style="min-height:36px">Reset PIN</button>`}</li>`).join("")}</ul>
+      <p class="small" style="margin:0">To add someone, share the app link and the household code. They pick “I'm new”.</p></div>
+    <button class="ghost" id="out">Sign out on this device</button>`;
+  $("rn").onsubmit = async e => { e.preventDefault(); try { await B.rename($("name").value); toast("Renamed"); await refresh(); } catch (err) { toast(msg(err)); } };
+  $("prefs").onsubmit = async e => {
+    e.preventDefault();
+    const avoid = $("avoid").value.split(",").map(s => s.trim()).filter(Boolean);
+    try { await B.setPrefs(avoid, +$("minrt").value, +$("minv").value); toast("Filters saved"); await refresh(); } catch (err) { toast(msg(err)); }
+  };
+  document.querySelectorAll("[data-imp]").forEach(b => b.onclick = async () => {
+    const k = b.dataset.imp;
+    if (k !== "no") {
+      try {
+        const data = await (await fetch("data/import-swipes.json")).json();
+        const n = await B.markMany(data[k].map(([m, s, r]) => ({ m, s, r: r ?? null })));
+        toast(`Imported ${n} swipes`);
+      } catch (err) { return toast("Import failed: " + msg(err)); }
+    }
+    localStorage.setItem("mt.imported." + S.me, k); await refresh();
+  });
+  document.querySelectorAll("[data-pin]").forEach(b => b.onclick = async () => {
+    const p = person(b.dataset.pin);
+    if (!confirm(`Reset ${p.name}'s PIN? They'll be signed out everywhere and choose a new one.`)) return;
+    try { await B.resetPin(p.id); toast("PIN reset"); } catch (err) { toast(msg(err)); }
+  });
+  $("out").onclick = async () => { await B.leave(); S = null; hist = []; render(); };
+}
+
+/* ------------------------------ toast ------------------------------ */
+let tt;
+function toast(html, actions) {
+  const t = $("toast"); t.innerHTML = html; t.hidden = false;
+  clearTimeout(tt); tt = setTimeout(() => t.hidden = true, actions ? 6000 : 2600);
+}
+$("toast").onclick = e => {
+  const b = e.target.closest("button[data-rate]"); if (!b) return;
+  $("toast").hidden = true; openSheet(b.dataset.rate);
+};
+
+/* ------------------------------ wiring ------------------------------ */
+$("tabs").onclick = e => {
+  const b = e.target.closest("button"); if (!b) return;
+  view = b.dataset.v; localStorage.setItem("mt.view", view); shown = 3; render(); scrollTo(0, 0);
+};
+addEventListener("keydown", e => {
+  if (!S || view !== "swipe" || $("sheet").open || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+  const k = { ArrowRight: "seen", ArrowLeft: "unseen", ArrowDown: "skip", w: "want", W: "want", Backspace: "undo", z: "undo" }[e.key];
+  if (k) { e.preventDefault(); act(k); }
+});
+// pick up the other person's changes
+addEventListener("focus", () => { if (S && !$("sheet").open) refresh(); });
+setInterval(() => { if (S && document.visibilityState === "visible" && !$("sheet").open && view !== "swipe") refresh(); }, 30000);
+
+(async () => {
+  try {
+    const cat = await (await fetch("data/movies.json")).json();
+    G = cat.genres; MOVIES = cat.movies; BY = new Map(MOVIES.map(m => [m.id, m]));
+  } catch (e) { $("view").innerHTML = `<p class="err">Couldn't load the movie list.</p>`; return; }
+  await refresh();
+})();

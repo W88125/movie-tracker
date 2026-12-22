@@ -1,0 +1,14 @@
+# secrets
+.tmdb-key
+.env*
+
+# private notes and the old Claude artifact (its posters are 20 MB)
+NOTES.md
+swipe/
+
+# TMDB answers cached by scripts/build-catalog.js
+scripts/.cache/
+
+node_modules/
+.DS_Store
+Thumbs.db
