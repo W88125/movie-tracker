@@ -1,3 +1,4 @@
+import { LANG } from "./i18n.js";
 // "Install app": the system prompt where the browser offers one (Android, desktop
 // Chrome / Edge), and step-by-step instructions everywhere else (iPhone, iPad, Firefox…).
 
@@ -42,6 +43,7 @@ export async function install(showGuide) {
 
 function guideHTML() {
   const step = (n, html) => `<li><span class="stepn">${n}</span><span>${html}</span></li>`;
+  if (LANG === "fr") return guideFR(step);
   if (inAppBrowser) {
     return `<h2>Open it in your browser first</h2>
       <p style="margin:0">This page opened inside another app, which can't install it. Open the menu (⋯ or ⋮) and choose <b>Open in browser</b>${isIOS ? " (Safari)" : " (Chrome)"}, then tap <b>Install app</b> again.</p>`;
@@ -70,4 +72,36 @@ function guideHTML() {
       ${step(2, `Or open the browser menu and choose <b>Install Movie night</b> / <b>Apps → Install this site as an app</b>.`)}
     </ol>
     <p class="small" style="margin:0">On a phone it's even better: open this page there and tap Install app.</p>`;
+}
+
+// the same guides in French, with the button names French phones show
+function guideFR(step) {
+  if (inAppBrowser) {
+    return `<h2>Ouvrez-la d'abord dans votre navigateur</h2>
+      <p style="margin:0">Cette page s'est ouverte dans une autre application, qui ne peut pas l'installer. Ouvrez le menu (⋯ ou ⋮) et choisissez <b>Ouvrir dans le navigateur</b>${isIOS ? " (Safari)" : " (Chrome)"}, puis touchez à nouveau <b>Installer l'application</b>.</p>`;
+  }
+  if (isIOS) {
+    return `<h2>Ajouter Movie night à l'écran d'accueil</h2>
+      <ol class="steps">
+        ${step(1, `Touchez le bouton <b>Partager</b> <span class="key" aria-label="Partager">⬆︎</span> ${/CriOS|FxiOS|EdgiOS/.test(ua) ? "en haut à droite" : "en bas de Safari (ou en haut à droite sur iPad)"}.`)}
+        ${step(2, `Faites défiler et touchez <b>Sur l'écran d'accueil</b> <span class="key" aria-hidden="true">＋</span>.`)}
+        ${step(3, `Touchez <b>Ajouter</b>. Movie night s'ouvre en plein écran depuis son icône, comme une application.`)}
+      </ol>
+      <p class="small" style="margin:0">Vous ne le voyez pas ? Mettez iOS à jour, ou ouvrez cette page dans Safari. L'application installée a sa propre connexion : vous retaperez le code, votre prénom et votre PIN une fois dedans.</p>`;
+  }
+  if (isAndroid) {
+    return `<h2>Installer Movie night</h2>
+      <ol class="steps">
+        ${step(1, `Ouvrez le menu du navigateur <span class="key" aria-label="menu">⋮</span> en haut à droite.`)}
+        ${step(2, `Touchez <b>Installer l'application</b> ou <b>Ajouter à l'écran d'accueil</b>.`)}
+        ${step(3, `Confirmez. Movie night a sa propre icône et s'ouvre en plein écran.`)}
+      </ol>
+      <p class="small" style="margin:0">Ça marche mieux dans Chrome. Dans Firefox, l'option s'appelle <b>Installer</b> ou <b>Ajouter à l'écran d'accueil</b>.</p>`;
+  }
+  return `<h2>Installer Movie night</h2>
+    <ol class="steps">
+      ${step(1, `Dans Chrome ou Edge, cliquez sur l'icône d'installation <span class="key">⊕</span> à droite de la barre d'adresse.`)}
+      ${step(2, `Ou ouvrez le menu du navigateur et choisissez <b>Installer Movie night</b> / <b>Applications → Installer ce site en tant qu'application</b>.`)}
+    </ol>
+    <p class="small" style="margin:0">C'est encore mieux sur un téléphone : ouvrez-y cette page et touchez Installer l'application.</p>`;
 }

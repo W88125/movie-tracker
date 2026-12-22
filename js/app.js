@@ -1,5 +1,6 @@
 import { makeBackend } from "./backend.js";
 import * as Inst from "./install.js";
+import { LANG, setLang, tr, start as startFrench } from "./i18n.js";
 
 // shown in feedback so we know which version a report is about
 const APP_VERSION = "2026-12-22";
@@ -9,13 +10,13 @@ const keepError = m => { recentErrors.push(String(m).slice(0, 200)); if (recentE
 addEventListener("error", e => keepError(e.message + (e.filename ? " @" + e.filename.split("/").pop() + ":" + e.lineno : "")));
 addEventListener("unhandledrejection", e => keepError("promise: " + (e.reason?.message || e.reason)));
 
-// language: French or English, per device (default: the phone's language)
-const LANG = ["fr", "en"].includes(localStorage.getItem("mt.lang")) ? localStorage.getItem("mt.lang") : (navigator.language || "").toLowerCase().startsWith("fr") ? "fr" : "en";
+// language: French or English, per device (default: the phone's language). See js/i18n.js.
 document.documentElement.lang = LANG;
+startFrench();
 const GENRES_FR = { Z: "Français", A: "Action", V: "Aventure", S: "Science-fiction", F: "Fantastique", C: "Comédie", N: "Animation", K: "Policier et casse",
   T: "Thriller", M: "Mystère", D: "Drame", R: "Romance", H: "Horreur", U: "Super-héros", W: "Guerre", X: "Arts martiaux", Y: "Comédie musicale", L: "Famille" };
 document.getElementById("langBtn").textContent = LANG === "fr" ? "EN" : "FR";
-document.getElementById("langBtn").onclick = () => { localStorage.setItem("mt.lang", LANG === "fr" ? "en" : "fr"); location.reload(); };
+document.getElementById("langBtn").onclick = () => setLang(LANG === "fr" ? "en" : "fr");
 
 const C = window.MT_CONFIG || {};
 let B;
@@ -852,9 +853,9 @@ function groupsPanel() {
 }
 async function shareInvite(g) {
   const url = inviteUrl(g.code);
-  const text = `Join “${g.name}” on Movie night, our movie tracker: ${url}`;
+  const text = tr(`Join “${g.name}” on Movie night, our movie tracker: ${url}`);
   if (navigator.share) {
-    try { await navigator.share({ title: "Movie night", text: `Join “${g.name}” on Movie night`, url }); return; }
+    try { await navigator.share({ title: "Movie night", text: tr(`Join “${g.name}” on Movie night`), url }); return; }
     catch (e) { if (e.name === "AbortError") return; }
   }
   try { await navigator.clipboard.writeText(text); toast("Invite link copied"); }
